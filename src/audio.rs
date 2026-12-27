@@ -179,6 +179,15 @@ impl Monitor {
     }
 
     pub fn open() -> Result<Self> {
+        Self::enumerate(true)
+    }
+
+    /// Resolve routes without opening a meter service on every unrelated port.
+    pub fn routes() -> Result<Self> {
+        Self::enumerate(false)
+    }
+
+    fn enumerate(with_meters: bool) -> Result<Self> {
         unsafe {
             let com = Apartment::enter()?;
             let devices: IMMDeviceEnumerator =
@@ -194,7 +203,11 @@ impl Monitor {
                         named: label.is_some(),
                         input: flow == eCapture,
                         name: label.unwrap_or_else(|| format!("Endpoint {}", i + 1)),
-                        meter: device.Activate(CLSCTX_ALL, None).ok(),
+                        meter: if with_meters {
+                            device.Activate(CLSCTX_ALL, None).ok()
+                        } else {
+                            None
+                        },
                         device,
                         db: None,
                         threshold: -12,

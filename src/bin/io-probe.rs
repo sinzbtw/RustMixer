@@ -30,7 +30,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("Seconds must be 1..3600".into());
     }
     let duration = Duration::from_secs(seconds.into());
-    let monitor = Monitor::open()?;
+    let monitor = Monitor::routes()?;
     let endpoint = monitor.select(args[0] == "capture", &args[2])?;
     let mut stats = Counters::default();
     let mut cost = Vec::with_capacity(1_000 * seconds as usize);

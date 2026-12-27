@@ -232,7 +232,7 @@ pub fn run_instrumented<T>(
     control: &Control,
     begin: impl Fn() -> Result<T>,
 ) -> Result<Stats> {
-    let first = Monitor::open()?;
+    let first = Monitor::routes()?;
     let group = Group::bind(config, &first)?;
     let mut monitor = Some(first);
     let mut session = Session {
@@ -248,7 +248,7 @@ pub fn run_instrumented<T>(
         let before = session.stats.produced_frames;
         let result = monitor
             .take()
-            .map_or_else(Monitor::open, Ok)
+            .map_or_else(Monitor::routes, Ok)
             .and_then(|devices| session.process_group(&group, &devices, control, &begin));
         match result {
             Ok(()) => break,

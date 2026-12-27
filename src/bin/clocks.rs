@@ -41,7 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !(2..=7200).contains(&seconds) {
         return Err("seconds must be 2..7200".into());
     }
-    let monitor = Monitor::open()?;
+    let monitor = Monitor::routes()?;
     let a = monitor.select(false, &args[1])?;
     let b = monitor.select(false, &args[2])?;
     if a.id() == b.id() {

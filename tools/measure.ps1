@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string[]]$ProcessNames,
+    [Parameter(Mandatory,ParameterSetName='ByName')][string[]]$ProcessNames,
+    [Parameter(Mandatory,ParameterSetName='ById')][ValidateNotNullOrEmpty()][int[]]$ProcessIds,
     [ValidateRange(2,86400)][int]$Seconds = 60,
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Case
 )
@@ -11,7 +12,13 @@ $file = Join-Path $directory "$Case.csv"
 if (Test-Path -LiteralPath $file) { throw "Choose a unique case name for $file" }
 
 $cores = [Environment]::ProcessorCount
-$group = @(Get-Process -Name $ProcessNames)
+$group = if ($PSCmdlet.ParameterSetName -eq 'ById') {
+    Get-Process -Id ($ProcessIds | Sort-Object -Unique)
+} else {
+    Get-Process -Name $ProcessNames
+}
+$group = @($group | Sort-Object Id -Unique)
+if (!$group.Count) {throw 'No running processes selected'}
 $clock = [Diagnostics.Stopwatch]::StartNew()
 $last = @{}
 foreach ($p in $group) { $last[$p.Id] = $p.CPU }
