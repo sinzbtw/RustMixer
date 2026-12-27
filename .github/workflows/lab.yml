@@ -60,14 +60,15 @@ jobs:
           if-no-files-found: error
 
   security:
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    runs-on: windows-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: cargo install --locked cargo-audit
-      - run: cargo audit --file Cargo.lock
+      - run: python tools/test_audit.py
+      - run: cargo install --version '=0.23.0' --locked cargo-audit
+      - run: python tools/audit.py
 
   packages:
     runs-on: windows-latest

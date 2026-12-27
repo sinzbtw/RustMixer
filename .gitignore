@@ -1,5 +1,6 @@
 /RustMixer-Specification.md
 /target/
+__pycache__/
 /measurements/
 /target-*/
 /.env

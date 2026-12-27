@@ -30,7 +30,7 @@ function Read-Tree([string]$Ref) {
         if ($entry -notmatch '^100(?:644|755) (?:blob )?([0-9a-f]+)(?: 0)?\t(.+)$'){throw 'Review symlink, submodule or unmerged file'}
         $oid=$Matches[1]
         $name=$Matches[2]
-        if($name -match '(^|/)(?:target|measurements|private|\.env[^/]*|\.ssh|credentials)(?:/|$)|\.(?:pem|key|pfx|dll|p12|dmp|wav|flac|raw|exe|pdb|etl|sys|cat|zip|db)$'){
+        if($name -match '(^|/)(?:[^/]*-Specification\.md|target|measurements|private|\.env[^/]*|\.ssh|credentials)(?:/|$)|\.(?:pem|key|pfx|dll|p12|dmp|wav|flac|raw|exe|pdb|etl|sys|cat|zip|db)$'){
             $findings.Add("$name [restricted file]")
         }
         if(!$objects.ContainsKey($oid)){$objects[$oid]=$name}
