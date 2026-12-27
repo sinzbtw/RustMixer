@@ -7,7 +7,14 @@ $backlog = Get-Content "$root/docs/backlog.md" -Raw
 foreach ($task in $issues) {
     if (!$backlog.Contains("issues/$($task.Name)")) { throw "Unindexed issue: $task" }
 }
-$files = @(Get-ChildItem $root -File -Filter '*.md') + @(Get-ChildItem "$root/docs" -Recurse -File -Filter '*.md')
+$required = @('LICENSE','LICENSE-GPL-3.0.txt','SECURITY.md','CONTRIBUTING.md','CODE_OF_CONDUCT.md',
+    '.github/dependabot.yml','.github/ISSUE_TEMPLATE/config.yml','.github/ISSUE_TEMPLATE/bug.md',
+    '.github/ISSUE_TEMPLATE/feature.md','.github/PULL_REQUEST_TEMPLATE.md')
+foreach ($item in $required) {
+    if (!(Test-Path -LiteralPath "$root/$item" -PathType Leaf)) { throw "Missing project file: $item" }
+}
+$files = @(Get-ChildItem $root -File -Filter '*.md') +
+    @(Get-ChildItem "$root/docs","$root/.github" -Recurse -File -Filter '*.md')
 foreach ($doc in $files) {
     foreach ($link in $links.Matches((Get-Content -LiteralPath $doc.FullName -Raw))) {
         $path = $link.Groups[1].Value

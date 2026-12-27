@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Приватное сообщение об уязвимости
+    url: https://github.com/sinzbtw/RustMixer/security/advisories/new
+    about: Подробности уязвимости передавайте через закрытую форму GitHub.
+  - name: Вопросы по использованию и маршрутизации
+    url: https://github.com/sinzbtw/RustMixer/discussions
+    about: Обсудите конфигурацию, общий сценарий или идею без личных данных.

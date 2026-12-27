@@ -5,6 +5,8 @@ title: "[Feature] "
 labels: enhancement
 ---
 
+Для вопросов по конфигурации используйте [обсуждения](https://github.com/sinzbtw/RustMixer/discussions). Уязвимости передавайте через [приватную форму](https://github.com/sinzbtw/RustMixer/security/advisories/new).
+
 ## Сценарий пользователя
 
 Что требуется сделать и при какой конфигурации?

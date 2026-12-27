@@ -79,7 +79,9 @@ Most engineering documents are currently in Russian.
 - [Architecture](docs/architecture.md), [Slint decision](docs/adr/0001-slint.md) and [control API](docs/api.md)
 - [Device lifecycle](docs/driver.md) and [driver signing research](docs/signing.md)
 - [Performance budgets](docs/performance.md), [hardware experiments](docs/stage0.md) and [test plan](docs/testing.md)
-- [Contributing](CONTRIBUTING.md), [security](SECURITY.md) and [changelog](CHANGELOG.md)
+- [Contributing](CONTRIBUTING.md), [code of conduct](CODE_OF_CONDUCT.md), [security policy](SECURITY.md) and [changelog](CHANGELOG.md)
+
+Use [Discussions](https://github.com/sinzbtw/RustMixer/discussions) for setup questions and [Issues](https://github.com/sinzbtw/RustMixer/issues/new/choose) for bugs and feature requests. [Report a vulnerability privately](https://github.com/sinzbtw/RustMixer/security/advisories/new). Keep credentials, audio and personal device information out of public posts.
 
 ## Licensing
 

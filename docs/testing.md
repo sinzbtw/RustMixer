@@ -2,6 +2,8 @@
 
 ## При каждом изменении
 
+Перед PR проверьте [инструкции для участников](../CONTRIBUTING.md), [кодекс поведения](../CODE_OF_CONDUCT.md) и [правила сообщения об уязвимостях](../SECURITY.md).
+
 Windows x64, MSVC, Windows SDK, stable Rust с rustfmt и Clippy, PowerShell 7. Сборка с зафиксированным Cargo.lock. Для release-проверки лаборатории нужны обе функции UI через --all-features. На локальном ПК команды выполняются в корне проекта.
 
 ```powershell
