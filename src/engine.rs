@@ -126,6 +126,16 @@ struct Inlet<'a> {
 }
 
 pub fn run(config: &Config, control: &Control) -> Result<Stats> {
+    run_instrumented(config, control, || ())
+}
+
+/// Thread-local diagnostics for the WASAPI service loop, including event waits.
+/// Return a guard dropped on normal exit and on early errors.
+pub fn run_instrumented<T>(
+    config: &Config,
+    control: &Control,
+    begin: impl FnOnce() -> T,
+) -> Result<Stats> {
     let monitor = Monitor::open()?;
     let mut selected = Vec::new();
     let mut sources = Vec::new();
@@ -192,6 +202,7 @@ pub fn run(config: &Config, control: &Control) -> Result<Stats> {
     let start = Instant::now();
     let priority = Multimedia::audio().ok();
     stats.mmcss = priority.is_some();
+    let observation = begin();
     while !control.stop.load(Acquire) && start.elapsed() < config.duration {
         let Some(_) = wait(&events)? else {
             stats.timeouts += 1;
@@ -289,6 +300,7 @@ pub fn run(config: &Config, control: &Control) -> Result<Stats> {
         }
         hist[us.min(4096) as usize] += 1;
     }
+    drop(observation);
     drop(priority);
     if let Some(out) = &output {
         out.stream.stop()?;

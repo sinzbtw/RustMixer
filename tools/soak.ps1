@@ -10,9 +10,13 @@ $ErrorActionPreference='Stop'
 $root=Resolve-Path -LiteralPath "$PSScriptRoot/.."
 $folder="$root/measurements/$Case"
 if (Test-Path -LiteralPath $folder) {throw 'Use a unique case ID'}
-if ($Loopback.Count -eq 0 -or ($Loopback | Where-Object { $_.Contains('"') -or $_.Contains([char]0) })){throw 'Use an exact endpoint ID'}
+if ($Interval -ge $Seconds) {throw 'Poll interval must be shorter than the run'}
+if ($Loopback.Count -eq 0 -or ($Loopback | Where-Object { !$_.Trim() -or $_.Contains('"') -or $_.Contains([char]0) })){throw 'Use an exact endpoint ID'}
 New-Item -ItemType Directory -Path $folder | Out-Null
-$bin=(Get-Item "$root/target/release/rustmixer-engine.exe").FullName
+# Pin both the service and status clients to the same build for this run.
+$bin="$folder/rustmixer-engine.exe"
+Copy-Item -LiteralPath "$root/target/release/rustmixer-engine.exe" -Destination $bin
+(Get-FileHash -LiteralPath $bin -Algorithm SHA256).Hash | Set-Content "$folder/build.sha256"
 $argv=@('--seconds',$Seconds,'--analyze')
 $gain=[math]::Floor(1000/$Loopback.Count)
 foreach($endpoint in $Loopback){ $argv+=@('--loopback',('"'+$endpoint+'"'),$gain) }
@@ -49,4 +53,13 @@ while (!$process.WaitForExit(1000*$Interval)) {
 $final=Get-Content -LiteralPath "$folder/final.txt"
 $final
 "polls=$count ipc_failures=$failed stalled=$stalled"
-if ($process.ExitCode -ne 0 -or $failed -or $stalled -or !$count -or $final[0] -notmatch 'xruns=0 discontinuities=0' -or $final[1] -notmatch 'timeouts: 0,'){throw "Investigate the run before accepting results"}
+$elapsedMs = if ($final.Count -eq 2 -and $final[0] -match '^elapsed_ms=(\d+) frames=(\d+) ') {
+    if ([long]$Matches[2] -lt $previous) {throw 'Final frame counter regressed'}
+    [long]$Matches[1]
+} else {throw 'Missing final counters'}
+if ($process.ExitCode -ne 0 -or $failed -or $stalled -or !$count -or $elapsedMs -lt 1000L*$Seconds -or
+    $final[0] -notmatch ' xruns=0 discontinuities=0 ' -or $final[1] -notmatch 'timeouts: 0,' -or
+    $final[1] -notmatch 'rate: 48000,' -or $final[1] -notmatch 'service_over_period: 0\s*\}' -or
+    $final[1] -notmatch 'non_finite: 0, clipped: 0,' -or $count -lt [math]::Floor($Seconds/($Interval+1))){
+    throw "Investigate the run before accepting results"
+}
