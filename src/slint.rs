@@ -211,6 +211,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return remote::open(pid, seconds);
     }
+    let topology = rustmixer_lab::endpoints::Watch::subscribe()?;
     let mut lab = Lab::open(start)?;
     let window = Mixer::new()?;
     let mut sources = Bank::new(&lab.monitor, true);
@@ -269,6 +270,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut idle = 0;
     let mut cadence = 30;
     let mut last_summary = None;
+    let mut rescan = None;
     let poll = Rc::new(RefCell::new(move || {
         let Some(ui) = weak.upgrade() else {
             return;
@@ -302,6 +304,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 adjusted = true;
             }
         }
+        if topology.take().refresh_rows() && rescan.is_none() {
+            rescan = Some(Instant::now() + Duration::from_millis(175));
+        }
+        let mut unavailable = false;
+        if rescan.is_some_and(|at| Instant::now() >= at) {
+            match lab.monitor.refresh() {
+                Ok(()) => {
+                    sources = Bank::new(&lab.monitor, true);
+                    sinks = Bank::new(&lab.monitor, false);
+                    ui.set_sources(sources.channels.clone().into());
+                    ui.set_sinks(sinks.channels.clone().into());
+                    last_summary = None;
+                    rescan = None;
+                }
+                Err(_) => {
+                    unavailable = true;
+                    last_summary = None;
+                    rescan = Some(Instant::now() + Duration::from_secs(2));
+                }
+            }
+        }
         if !lab.tick() {
             let _ = slint::quit_event_loop();
             return;
@@ -321,8 +344,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             sources.refresh(&lab.monitor, input.0, input.1);
             sinks.refresh(&lab.monitor, output.0, output.1);
         }
-        if last_summary != Some((ready, above)) {
-            let text = slint::SharedString::from(lab.monitor.summary());
+        if unavailable || (rescan.is_none() && last_summary != Some((ready, above))) {
+            let text = if unavailable {
+                slint::SharedString::from("Audio devices unavailable. Retrying…")
+            } else {
+                slint::SharedString::from(lab.monitor.summary())
+            };
             ui.set_summary(text.clone());
             if inspecting {
                 inspector.as_ref().unwrap().set_summary(text);

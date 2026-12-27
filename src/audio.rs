@@ -8,7 +8,15 @@ use windows::{
     core::Result,
 };
 
-struct Apartment(std::marker::PhantomData<std::rc::Rc<()>>);
+pub(crate) struct Apartment(std::marker::PhantomData<std::rc::Rc<()>>);
+impl Apartment {
+    pub(crate) fn enter() -> Result<Self> {
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        }
+        Ok(Self(std::marker::PhantomData))
+    }
+}
 impl Drop for Apartment {
     fn drop(&mut self) {
         unsafe { CoUninitialize() }
@@ -17,7 +25,9 @@ impl Drop for Apartment {
 
 pub struct Endpoint {
     pub(crate) device: IMMDevice,
+    key: String,
     pub name: String,
+    named: bool,
     pub input: bool,
     meter: Option<IAudioMeterInformation>,
     pub db: Option<i32>,
@@ -26,8 +36,8 @@ pub struct Endpoint {
 
 impl Endpoint {
     /// Opaque MMDevice identifier. Never reconstruct it from the display name.
-    pub fn id(&self) -> Result<String> {
-        id(&self.device)
+    pub fn id(&self) -> &str {
+        &self.key
     }
 
     /// Query shared-engine metadata without starting a stream.
@@ -58,6 +68,7 @@ impl Endpoint {
 
 pub struct Monitor {
     pub rows: Vec<Endpoint>,
+    thresholds: std::collections::HashMap<String, i32>,
     _com: Apartment,
 }
 
@@ -126,10 +137,32 @@ pub fn level(peak: f32) -> Option<i32> {
 }
 
 impl Monitor {
+    /// Carry local display state across PnP only through the opaque device ID.
+    /// A failed enumeration leaves both old COM handles and thresholds intact.
+    pub fn refresh(&mut self) -> Result<()> {
+        let mut next = Self::open()?;
+        next.thresholds = std::mem::take(&mut self.thresholds);
+        for old in &self.rows {
+            if old.threshold != -12 {
+                next.thresholds.insert(old.key.clone(), old.threshold);
+            } else {
+                next.thresholds.remove(&old.key);
+            }
+        }
+        for row in &mut next.rows {
+            if let Some(value) = next.thresholds.get(&row.key) {
+                row.threshold = *value;
+            }
+        }
+        *self = next;
+        Ok(())
+    }
+
     pub fn select(&self, input: bool, selector: &str) -> Result<&Endpoint> {
-        let mut matches = self.rows.iter().filter(|r| {
-            r.input == input && (r.name == selector || r.id().is_ok_and(|id| id == selector))
-        });
+        let mut matches = self
+            .rows
+            .iter()
+            .filter(|r| r.input == input && ((r.named && r.name == selector) || r.key == selector));
         let first = matches.next().ok_or_else(|| {
             windows::core::Error::new(
                 windows::Win32::Foundation::E_INVALIDARG,
@@ -147,8 +180,7 @@ impl Monitor {
 
     pub fn open() -> Result<Self> {
         unsafe {
-            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
-            let com = Apartment(std::marker::PhantomData);
+            let com = Apartment::enter()?;
             let devices: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
             let mut rows = Vec::new();
@@ -156,9 +188,12 @@ impl Monitor {
                 let list = devices.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
                 for i in 0..list.GetCount()? {
                     let device = list.Item(i)?;
+                    let label = name(&device).ok();
                     rows.push(Endpoint {
+                        key: id(&device)?,
+                        named: label.is_some(),
                         input: flow == eCapture,
-                        name: name(&device).unwrap_or_else(|_| format!("Endpoint {}", i + 1)),
+                        name: label.unwrap_or_else(|| format!("Endpoint {}", i + 1)),
                         meter: device.Activate(CLSCTX_ALL, None).ok(),
                         device,
                         db: None,
@@ -166,7 +201,11 @@ impl Monitor {
                     });
                 }
             }
-            Ok(Self { rows, _com: com })
+            Ok(Self {
+                rows,
+                thresholds: Default::default(),
+                _com: com,
+            })
         }
     }
 

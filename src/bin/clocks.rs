@@ -44,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let monitor = Monitor::open()?;
     let a = monitor.select(false, &args[1])?;
     let b = monitor.select(false, &args[2])?;
-    if a.id()? == b.id()? {
+    if a.id() == b.id() {
         return Err("Select two distinct outputs".into());
     }
     let left = Output::open(a);

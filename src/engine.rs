@@ -137,7 +137,7 @@ pub fn run(config: &Config, control: &Control) -> Result<Stats> {
         Sink::Meter => None,
         Sink::Playback(key) | Sink::Silent(key) => {
             let endpoint = monitor.select(false, key)?;
-            selected.push(endpoint.id()?);
+            selected.push(endpoint.id());
             let out = Output::open(endpoint)?;
             if !out.stream.float_pcm || out.stream.channels != 2 {
                 return Err(invalid("Stereo f32 output required"));
@@ -152,7 +152,7 @@ pub fn run(config: &Config, control: &Control) -> Result<Stats> {
     };
     for source in &config.inputs {
         let endpoint = monitor.select(source.capture, &source.key)?;
-        let id = endpoint.id()?;
+        let id = endpoint.id();
         if selected.contains(&id) {
             return Err(invalid("Duplicate device or feedback from output to input"));
         }

@@ -56,7 +56,7 @@ The faders in this window control the actual mix. The mix peak meter, processed 
 
 ## Use the Slint monitor
 
-The input and output panels show Core Audio peak meters. The sliders set local alert thresholds. **Inspect** opens a summary window, **Theme** switches appearance, and **Tray** hides the windows. Click the tray icon to restore the monitor. Restart the monitor to refresh the endpoint list after hardware changes.
+The input and output panels show Core Audio peak meters. The sliders set local alert thresholds. **Inspect** opens a summary window, **Theme** switches appearance, and **Tray** hides the windows. Click the tray icon to restore the monitor. The monitor refreshes the list when Windows reports a device change. Local thresholds follow the endpoint ID while the monitor is running. Run `./target/release/devices.exe --watch=30` for a 30-second notification log without device names or IDs.
 
 ## Verify a change
 
