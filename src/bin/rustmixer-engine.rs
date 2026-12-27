@@ -15,6 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("rustmixer-engine --seconds N (--capture ID GAIN | --loopback ID GAIN)... (--analyze | --monitor-to ID)
 rustmixer-engine --seconds N --silence-to ID
 rustmixer-engine status PID | gain PID PORT PERMILLE | stop PID
+Add --recover to opt into reopening the same endpoint IDs for up to 10 seconds after invalidation.
 GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix.");
         return Ok(());
     }

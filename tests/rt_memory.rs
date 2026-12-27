@@ -99,18 +99,19 @@ fn local_wasapi_service_memory() {
     }
     let config = Config::parse(&args).unwrap();
     let control = Control::new(&[500, 500]);
-    struct Block<'a>(&'a mut Option<usize>);
+    struct Block<'a>(&'a Cell<Option<usize>>);
     impl Drop for Block<'_> {
         fn drop(&mut self) {
-            *self.0 = OPERATIONS.with(Cell::take);
+            self.0.set(OPERATIONS.with(Cell::take));
         }
     }
-    let mut operations = None;
+    let operations = Cell::new(None);
     let stats = engine::run_instrumented(&config, &control, || {
         OPERATIONS.with(|slot| slot.set(Some(0)));
-        Block(&mut operations)
+        Ok(Block(&operations))
     })
     .unwrap();
+    let operations = operations.get();
     println!("heap_operations={operations:?} {stats:?}");
     assert_eq!(operations, Some(0));
     assert!(stats.produced_frames > 0 && stats.work_events > 0);
@@ -118,4 +119,52 @@ fn local_wasapi_service_memory() {
         stats.timeouts + stats.gaps + stats.dropped + stats.missed + stats.service_over_period,
         0
     );
+}
+
+/// Test-only fault. Real MMDevices remain active throughout.
+#[test]
+#[ignore = "Local WASAPI loopback with one injected group-start failure"]
+fn local_reopen_after_invalidation() {
+    use rustmixer_lab::{
+        control::Control,
+        engine::{self, Config},
+    };
+    use windows::{Win32::Media::Audio::AUDCLNT_E_DEVICE_INVALIDATED, core::Error};
+    let endpoint =
+        std::env::var("RUSTMIXER_TEST_LOOPBACK_A").expect("Choose one explicit playback device");
+    let args = [
+        "--seconds",
+        "5",
+        "--analyze",
+        "--loopback",
+        &endpoint,
+        "500",
+        "--recover",
+    ]
+    .map(str::to_owned);
+    let mut config = Config::parse(&args).unwrap();
+    for recover in [false, true] {
+        config.recover = recover;
+        let calls = Cell::new(0);
+        let control = Control::new(&[500]);
+        let result = engine::run_instrumented(&config, &control, || {
+            calls.set(calls.get() + 1);
+            if calls.get() == 1 {
+                return Err(Error::from_hresult(AUDCLNT_E_DEVICE_INVALIDATED));
+            }
+            Ok(())
+        });
+        if recover {
+            let stats = result.unwrap();
+            println!("recovery={stats:?}");
+            assert_eq!(calls.get(), 2);
+            assert_eq!(stats.reopen_attempts, 1);
+            assert_eq!(stats.gaps, 1);
+            assert!(stats.produced_frames > 0);
+            assert_eq!(stats.missed + stats.dropped + stats.timeouts, 0);
+        } else {
+            assert_eq!(result.unwrap_err().code(), AUDCLNT_E_DEVICE_INVALIDATED);
+            assert_eq!(calls.get(), 1);
+        }
+    }
 }
