@@ -67,6 +67,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python tools/test_audit.py
+      - run: python tools/test_resource_report.py
       - run: cargo install --version '=0.23.0' --locked cargo-audit
       - run: python tools/audit.py
 
