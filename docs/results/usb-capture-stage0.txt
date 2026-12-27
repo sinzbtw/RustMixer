@@ -1,0 +1,3 @@
+mode=capture hz=48000 channels=2 period_us=10000 capacity_frames=1056 packets=6001 frames=2880480 discontinuities=0 missing_frames=0 clock_errors=0 empty_after_start=0 timeouts=0 peak=0.00000
+wake_us count=6000 p50=9998 p95=10773 p99=10899 max=11187
+service_us count=6001 p50=6 p95=7 p99=8 max=105
