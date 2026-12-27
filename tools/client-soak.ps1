@@ -71,6 +71,15 @@ try {
     if(!$server.HasExited){& $engine stop $server.Id}
     if(!$server.WaitForExit(4000)){throw "Server did not stop in time"}
 }
+$latencies=@(Get-Content -Path "$folder/ui-*.txt" | ForEach-Object {
+    if($_ -match '^engine_frames=\d+ .*ipc_us=(\d+)$'){[long]$Matches[1]}
+} | Sort-Object)
+$n=$latencies.Count
+if($n -lt 2*$Cycles){throw 'Missing IPC samples'}
+$p50=$latencies[[math]::Ceiling(0.50*$n)-1]
+$p95=$latencies[[math]::Ceiling(0.95*$n)-1]
+$p99=$latencies[[math]::Ceiling(0.99*$n)-1]
+"ipc_count=$n p50_us=$p50 p95_us=$p95 p99_us=$p99 max_us=$($latencies[-1])"
 $final=Get-Content "$folder/engine.txt"
 $final
 if($server.ExitCode -ne 0 -or $previous.Xruns -ne 0 -or $previous.Gaps -ne 0 -or $final[0] -notmatch 'xruns=0 discontinuities=0'){throw 'Acceptance needs investigation'}

@@ -29,6 +29,7 @@ slint::slint! {
         in property <[int]> gains;
         callback commit(int,int);
         callback refresh();
+        callback reply-ready();
         VerticalLayout {
             padding: 22px; spacing: 14px;
             HorizontalLayout {
@@ -98,18 +99,26 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
     ui.set_state(format!("PID {pid} · Connecting").into());
     let (tx, rx) = mpsc::sync_channel(8);
     let (events, responses) = mpsc::sync_channel(1);
+    let wake = ui.as_weak();
     // One in-flight request plus bounded UI commands. Slow/failed servers cannot block
     // the event loop. Only this worker performs named-pipe calls.
     thread::Builder::new()
         .name("mixer-client".to_string())
         .spawn(move || {
             for action in rx {
+                let started = std::time::Instant::now();
+                let polling = matches!(action, Signal::Poll);
                 let request = match action {
                     Signal::Set(i, value) => Request::Level(i, value),
                     Signal::Poll => Request::Status,
                 };
                 let reply = send(pid, request).and_then(|s| Snapshot::parse(&s));
-                if events.send(reply).is_err() {
+                // The single-slot reply channel also bounds pending wakeups.
+                if events.send((reply, polling, started)).is_err()
+                    || wake
+                        .upgrade_in_event_loop(|ui| ui.invoke_reply_ready())
+                        .is_err()
+                {
                     return;
                 }
             }
@@ -145,15 +154,19 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
     let timer = Timer::default();
     let weak = ui.as_weak();
     let mut last = None;
-    let mut first = true;
+    let first = Cell::new(true);
+    let poll_active = connected.clone();
+    let outstanding = waiting.clone();
+    let meter = ui.as_weak();
     let trace = std::env::args().any(|s| s == "--trace-ipc");
-    timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+    ui.on_reply_ready(move || {
         let Some(view) = weak.upgrade() else {
             return;
         };
-        let mut changed = false;
-        while let Ok(reply) = responses.try_recv() {
-            waiting.set(false);
+        if let Ok((reply, polling, started)) = responses.try_recv() {
+            if polling {
+                waiting.set(false);
+            }
             match reply {
                 Ok(snapshot) => {
                     if !connected.replace(true) || !view.get_connected() {
@@ -199,14 +212,15 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
                                 .into(),
                             );
                         }
-                        if trace && !changed {
+                        if trace {
                             println!(
-                                "engine_frames={} applied={}",
-                                snapshot.frames, snapshot.applied
+                                "engine_frames={} applied={} ipc_us={}",
+                                snapshot.frames,
+                                snapshot.applied,
+                                started.elapsed().as_micros()
                             );
                         }
                         last = Some(stats);
-                        changed = true;
                     }
                 }
                 Err(_) => {
@@ -219,14 +233,19 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
                 }
             }
         }
-        if (first || connected.get())
+    });
+    timer.start(TimerMode::Repeated, Duration::from_millis(80), move || {
+        let Some(view) = meter.upgrade() else {
+            return;
+        };
+        if (first.get() || poll_active.get())
             && !view.window().is_minimized()
             && view.window().is_visible()
-            && !waiting.get()
+            && !outstanding.get()
             && tx.try_send(Signal::Poll).is_ok()
         {
-            waiting.set(true);
-            first = false;
+            outstanding.set(true);
+            first.set(false);
         }
     });
     ui.show()?;
