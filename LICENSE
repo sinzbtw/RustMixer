@@ -1,5 +1,5 @@
 RustMixer original source code is licensed under MIT, except src/slint.rs
-which is licensed under GPL-3.0-only (see LICENSE-GPL-3.0.txt).
+and src/ui/ which are licensed under GPL-3.0-only (see LICENSE-GPL-3.0.txt).
 The combined slint-lab executable is subject to GPL-3.0-only.
 Third-party dependencies retain their respective licenses.
 

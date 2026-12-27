@@ -76,6 +76,56 @@ const MAGIC: [u8; 4] = *b"RM01";
 const REQUEST: usize = 16;
 const LIMIT: usize = 4096;
 
+#[derive(Debug, PartialEq)]
+pub struct Snapshot {
+    pub frames: u64,
+    pub peak: f32,
+    pub xruns: u64,
+    pub gaps: u64,
+    pub revision: u32,
+    pub applied: u32,
+    pub gains: Vec<u32>,
+}
+
+impl Snapshot {
+    pub fn parse(wire: &str) -> Result<Self> {
+        let fail = || Error::from(ErrorKind::InvalidData);
+        if wire.len() > LIMIT {
+            return Err(fail());
+        }
+        let (fields, levels) = wire.split_once(" gains_permille=[").ok_or_else(fail)?;
+        let fields: Vec<_> = fields.split_ascii_whitespace().collect();
+        if fields.len() != 6 {
+            return Err(fail());
+        }
+        let value = |n: usize, prefix: &str| fields[n].strip_prefix(prefix).ok_or_else(fail);
+        let peak = value(1, "peak=")?.parse::<f32>().map_err(|_| fail())?;
+        if !peak.is_finite() || peak < 0. {
+            return Err(fail());
+        }
+        let levels = levels.strip_suffix(']').ok_or_else(fail)?;
+        let mut gains = Vec::new();
+        if !levels.is_empty() {
+            for item in levels.split(", ") {
+                let gain = item.parse::<u32>().map_err(|_| fail())?;
+                if gain > 1000 || gains.len() >= 64 {
+                    return Err(fail());
+                }
+                gains.push(gain);
+            }
+        }
+        Ok(Self {
+            frames: value(0, "frames=")?.parse().map_err(|_| fail())?,
+            peak,
+            xruns: value(2, "xruns=")?.parse().map_err(|_| fail())?,
+            gaps: value(3, "discontinuities=")?.parse().map_err(|_| fail())?,
+            revision: value(4, "revision=")?.parse().map_err(|_| fail())?,
+            applied: value(5, "applied=")?.parse().map_err(|_| fail())?,
+            gains,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Request {
     Status,
@@ -398,6 +448,29 @@ pub fn send(pid: u32, request: Request) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_reads_only_valid_bounded_snapshots() {
+        let engine = Control::new(&[0, 1000, 998]);
+        let wire = engine.report();
+        let state = Snapshot::parse(&wire).unwrap();
+        assert_eq!(state.gains, [0, 1000, 998]);
+        assert_eq!(
+            Snapshot::parse(&Control::new(&[]).report())
+                .unwrap()
+                .gains
+                .len(),
+            0
+        );
+        for invalid in [
+            wire.replace("0.00000", "NaN"),
+            wire.replace("998", "1001"),
+            wire.replace("frames", "bytes"),
+            wire[..wire.len() - 1].to_string(),
+            "x".repeat(LIMIT + 1),
+        ] {
+            assert!(Snapshot::parse(&invalid).is_err());
+        }
+    }
     #[test]
     fn check_wire_inputs_before_dispatch() {
         let request = Request::Level(1, 500);

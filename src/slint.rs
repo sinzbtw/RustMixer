@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#[path = "ui/remote.rs"]
+mod remote;
 use rustmixer_lab::lab::Lab;
 use slint::{ComponentHandle, Model, Timer, TimerMode, VecModel};
 use std::{
@@ -189,6 +191,26 @@ impl Bank {
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let start = Instant::now();
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("--engine") {
+        let pid = args.next().ok_or("Expected engine PID")?.parse::<u32>()?;
+        let mut seconds = None;
+        for arg in args {
+            if arg == "--trace-ipc" {
+                continue;
+            }
+            if seconds.is_some() {
+                return Err("Repeated time limit".into());
+            }
+            seconds = Some(
+                arg.strip_prefix("--seconds=")
+                    .ok_or("Expected --seconds=N")?
+                    .parse::<u64>()?
+                    .clamp(1, 86400),
+            );
+        }
+        return remote::open(pid, seconds);
+    }
     let mut lab = Lab::open(start)?;
     let window = Mixer::new()?;
     let mut sources = Bank::new(&lab.monitor, true);

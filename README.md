@@ -42,6 +42,18 @@ $destination = Read-Host 'Playback device name or ID'
 
 If an endpoint is busy, select a free one or end the test. RustMixer keeps your system defaults intact. The separate `--monitor-to` option plays a live mix and requires an isolated route to prevent feedback. See [engine commands and limitations](docs/engine.md).
 
+## Control a running engine
+
+Start the analysis command above with a longer duration. In a second PowerShell window in the same Windows logon session, select the PID of your engine and attach the Slint client.
+
+```powershell
+Get-Process -Name rustmixer-engine | Select-Object Id, ProcessName
+$engineId = Read-Host 'Engine PID'
+./target/release/slint-lab.exe --engine $engineId
+```
+
+The faders in this window control the actual mix. The mix peak meter, processed frame count, buffer errors and applied control revision come from the engine. Closing the window detaches this client. The engine continues until the time limit or an explicit stop command. To check progress from the terminal, run `./target/release/rustmixer-engine.exe status $engineId`.
+
 ## Use the Slint monitor
 
 The input and output panels show Core Audio peak meters. The sliders set local alert thresholds. **Inspect** opens a summary window, **Theme** switches appearance, and **Tray** hides the windows. Click the tray icon to restore the monitor. Restart the monitor to refresh the endpoint list after hardware changes.
