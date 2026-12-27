@@ -1,0 +1,417 @@
+//! Local stage-1 IPC. No paths, PCM, device activation or network operations on this channel.
+use std::{
+    io::{Error, ErrorKind, Result},
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    ptr::{null, null_mut},
+    sync::atomic::{
+        AtomicBool, AtomicU32, AtomicU64,
+        Ordering::{Acquire, Relaxed, Release},
+    },
+    thread::sleep,
+    time::{Duration, Instant},
+};
+use windows_sys::Win32::{
+    Foundation::*,
+    Security::{Authorization::*, *},
+    Storage::FileSystem::*,
+    System::{Pipes::*, Threading::*},
+};
+
+pub struct Control {
+    pub stop: AtomicBool,
+    pub frames: AtomicU64,
+    pub peak: AtomicU32,
+    pub xruns: AtomicU64,
+    pub gaps: AtomicU64,
+    pub applied: AtomicU32,
+    pub revision: AtomicU32,
+    pub levels: Box<[AtomicU32]>,
+}
+
+impl Control {
+    pub fn new(gains: &[u32]) -> Self {
+        Self {
+            stop: false.into(),
+            frames: 0.into(),
+            peak: 0.into(),
+            xruns: 0.into(),
+            gaps: 0.into(),
+            applied: 0.into(),
+            revision: 0.into(),
+            levels: gains.iter().map(|&gain| AtomicU32::new(gain)).collect(),
+        }
+    }
+
+    /// Single control writer. The engine reads bounded per-source values at block boundaries.
+    fn apply(&self, port: u32, gain: u32) -> bool {
+        if gain > 1000 {
+            return false;
+        }
+        let Some(value) = self.levels.get(port as usize) else {
+            return false;
+        };
+        value.store(gain, Release);
+        self.revision.fetch_add(1, Release);
+        true
+    }
+
+    pub fn report(&self) -> String {
+        format!(
+            "frames={} peak={:.5} xruns={} discontinuities={} revision={} applied={} gains_permille={:?}",
+            self.frames.load(Acquire),
+            f32::from_bits(self.peak.load(Relaxed)),
+            self.xruns.load(Relaxed),
+            self.gaps.load(Relaxed),
+            self.revision.load(Acquire),
+            self.applied.load(Acquire),
+            self.levels
+                .iter()
+                .map(|x| x.load(Relaxed))
+                .collect::<Vec<_>>()
+        )
+    }
+}
+
+const MAGIC: [u8; 4] = *b"RM01";
+const REQUEST: usize = 16;
+const LIMIT: usize = 4096;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Request {
+    Status,
+    Level(u32, u32),
+    Stop,
+}
+
+impl Request {
+    pub fn encode(self) -> [u8; REQUEST] {
+        let (kind, port, value) = match self {
+            Self::Status => (0u32, 0u32, 0u32),
+            Self::Level(i, g) => (1, i, g),
+            Self::Stop => (2, 0, 0),
+        };
+        let mut data = [0; REQUEST];
+        data[..4].copy_from_slice(&MAGIC);
+        for (word, n) in data[4..]
+            .as_chunks_mut::<4>()
+            .0
+            .iter_mut()
+            .zip([kind, port, value])
+        {
+            word.copy_from_slice(&n.to_le_bytes());
+        }
+        data
+    }
+
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        if bytes.len() != REQUEST || bytes[..4] != MAGIC {
+            return None;
+        }
+        let mut words = bytes[4..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| u32::from_le_bytes(*w));
+        match (words.next()?, words.next()?, words.next()?) {
+            (0, 0, 0) => Some(Self::Status),
+            (1, i, v @ 0..=1000) => Some(Self::Level(i, v)),
+            (2, 0, 0) => Some(Self::Stop),
+            _ => None,
+        }
+    }
+}
+
+fn address(pid: u32) -> Vec<u16> {
+    format!(r"\\.\pipe\RustMixer.v1.{pid}")
+        .encode_utf16()
+        .chain([0])
+        .collect()
+}
+
+fn check(ok: i32) -> Result<()> {
+    if ok == 0 {
+        Err(Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+struct Local(*mut std::ffi::c_void);
+impl Drop for Local {
+    fn drop(&mut self) {
+        unsafe {
+            LocalFree(self.0);
+        }
+    }
+}
+
+fn security() -> Result<Local> {
+    // A logon SID, unlike the account SID, is unique to this interactive logon.
+    unsafe {
+        let mut handle = null_mut();
+        check(OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_QUERY,
+            &mut handle,
+        ))?;
+        let token = OwnedHandle::from_raw_handle(handle);
+        let mut size = 0;
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenLogonSid,
+            null_mut(),
+            0,
+            &mut size,
+        );
+        if (size as usize) < size_of::<TOKEN_GROUPS>() || size > 65536 {
+            return Err(Error::last_os_error());
+        }
+        let mut words = vec![0usize; (size as usize).div_ceil(size_of::<usize>())];
+        check(GetTokenInformation(
+            token.as_raw_handle(),
+            TokenLogonSid,
+            words.as_mut_ptr().cast(),
+            size,
+            &mut size,
+        ))?;
+        let info = &*words.as_ptr().cast::<TOKEN_GROUPS>();
+        if info.GroupCount != 1 {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let mut sid = null_mut();
+        check(ConvertSidToStringSidW(info.Groups[0].Sid, &mut sid))?;
+        let _release = Local(sid.cast());
+        let mut len = 0;
+        while *sid.add(len) != 0 {
+            len += 1;
+        }
+        let text = String::from_utf16_lossy(std::slice::from_raw_parts(sid, len));
+        let sddl: Vec<_> = format!("D:P(A;;GA;;;{text})")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let mut descriptor = null_mut();
+        check(ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            null_mut(),
+        ))?;
+        Ok(Local(descriptor))
+    }
+}
+
+pub struct Server(OwnedHandle);
+
+impl Server {
+    pub fn bind() -> Result<Self> {
+        let descriptor = security()?;
+        let acl = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: descriptor.0,
+            bInheritHandle: 0,
+        };
+        unsafe {
+            let h = CreateNamedPipeW(
+                address(std::process::id()).as_ptr(),
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
+                PIPE_TYPE_MESSAGE
+                    | PIPE_READMODE_MESSAGE
+                    | PIPE_REJECT_REMOTE_CLIENTS
+                    | PIPE_NOWAIT,
+                1,
+                LIMIT as u32,
+                REQUEST as u32,
+                0,
+                &acl,
+            );
+            if h == INVALID_HANDLE_VALUE {
+                return Err(Error::last_os_error());
+            }
+            Ok(Self(OwnedHandle::from_raw_handle(h)))
+        }
+    }
+
+    /// Called on the control thread only. One request per connection.
+    pub fn serve(&self, control: &Control) -> Result<()> {
+        let handle = self.0.as_raw_handle();
+        while !control.stop.load(Acquire) {
+            let ok = unsafe { ConnectNamedPipe(handle, null_mut()) };
+            if ok == 0 {
+                match unsafe { GetLastError() } {
+                    ERROR_PIPE_CONNECTED => {}
+                    ERROR_PIPE_LISTENING => {
+                        sleep(Duration::from_millis(25));
+                        continue;
+                    }
+                    ERROR_NO_DATA => {
+                        unsafe {
+                            DisconnectNamedPipe(handle);
+                        }
+                        continue;
+                    }
+                    _ => return Err(Error::last_os_error()),
+                }
+            }
+            let result = self.exchange(control);
+            unsafe {
+                DisconnectNamedPipe(handle);
+            }
+            // A broken client never terminates the engine.
+            if let Ok(true) = result {
+                control.stop.store(true, Release);
+            }
+        }
+        Ok(())
+    }
+
+    fn exchange(&self, control: &Control) -> Result<bool> {
+        let pipe = self.0.as_raw_handle();
+        let limit = Instant::now() + Duration::from_millis(350);
+        let mut data = [0u8; REQUEST];
+        let mut size = 0;
+        while unsafe {
+            ReadFile(
+                pipe,
+                data.as_mut_ptr(),
+                REQUEST as u32,
+                &mut size,
+                null_mut(),
+            )
+        } == 0
+        {
+            if unsafe { GetLastError() } != ERROR_NO_DATA || Instant::now() >= limit {
+                return Err(Error::last_os_error());
+            }
+            sleep(Duration::from_millis(2));
+        }
+        let request = Request::decode(&data[..size as usize]);
+        let answer = match request {
+            Some(Request::Status) => control.report(),
+            Some(Request::Stop) => "stopping".to_owned(),
+            Some(Request::Level(i, level)) if control.apply(i, level) => control.report(),
+            _ => "invalid request".to_owned(),
+        };
+        let mut sent = 0;
+        let n = answer.len().min(LIMIT);
+        unsafe {
+            check(WriteFile(
+                pipe,
+                answer.as_ptr(),
+                n as u32,
+                &mut sent,
+                null_mut(),
+            ))?;
+        }
+        // Give the client a bounded window to read before DisconnectNamedPipe drops output.
+        while Instant::now() < limit {
+            let mut unread = 0;
+            if unsafe { PeekNamedPipe(pipe, null_mut(), 0, null_mut(), &mut unread, null_mut()) }
+                == 0
+                || unread != 0
+            {
+                break;
+            }
+            sleep(Duration::from_millis(2));
+        }
+        Ok(request == Some(Request::Stop))
+    }
+}
+
+pub fn send(pid: u32, request: Request) -> Result<String> {
+    unsafe {
+        let name = address(pid);
+        let end = Instant::now() + Duration::from_millis(500);
+        let client = loop {
+            let h = CreateFileW(
+                name.as_ptr(),
+                GENERIC_READ | FILE_WRITE_DATA | FILE_WRITE_ATTRIBUTES,
+                0,
+                null(),
+                OPEN_EXISTING,
+                SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+                null_mut(),
+            );
+            if h != INVALID_HANDLE_VALUE {
+                break OwnedHandle::from_raw_handle(h);
+            }
+            if GetLastError() != ERROR_PIPE_BUSY || Instant::now() >= end {
+                return Err(std::io::Error::other(format!(
+                    "Open pipe: {}",
+                    Error::last_os_error()
+                )));
+            }
+            sleep(Duration::from_millis(5));
+        };
+        let mut actual = 0;
+        let h = client.as_raw_handle();
+        check(GetNamedPipeServerProcessId(h, &mut actual))?;
+        if actual != pid {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
+        let mut size = 0;
+        check(WriteFile(
+            h,
+            request.encode().as_ptr(),
+            REQUEST as u32,
+            &mut size,
+            null_mut(),
+        ))?;
+        if size as usize != REQUEST {
+            return Err(ErrorKind::WriteZero.into());
+        }
+        let mut reply = [0u8; LIMIT];
+        loop {
+            let mut bytes = 0;
+            check(PeekNamedPipe(
+                h,
+                null_mut(),
+                0,
+                null_mut(),
+                &mut bytes,
+                null_mut(),
+            ))?;
+            if bytes > 0 {
+                break;
+            }
+            if Instant::now() >= end {
+                return Err(ErrorKind::TimedOut.into());
+            }
+            sleep(Duration::from_millis(2));
+        }
+        check(ReadFile(
+            h,
+            reply.as_mut_ptr(),
+            LIMIT as u32,
+            &mut size,
+            null_mut(),
+        ))?;
+        let answer =
+            std::str::from_utf8(&reply[..size as usize]).map_err(|_| ErrorKind::InvalidData)?;
+        if answer == "invalid request" {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        Ok(answer.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn check_wire_inputs_before_dispatch() {
+        let request = Request::Level(1, 500);
+        let data = request.encode();
+        assert_eq!(Request::decode(&data), Some(request));
+        for n in 0..REQUEST {
+            assert!(Request::decode(&data[..n]).is_none());
+        }
+        assert_eq!(Request::decode(&[0; 64]), None);
+        assert_eq!(Request::decode(&Request::Level(0, 1001).encode()), None);
+        let control = Control::new(&[500, 500]);
+        assert!(!control.apply(2, 1));
+        assert_eq!(control.revision.load(Relaxed), 0);
+        assert!(control.apply(1, 0));
+        assert_eq!(control.levels[1].load(Relaxed), 0);
+    }
+}
