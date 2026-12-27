@@ -9,7 +9,7 @@ license-file = "LICENSE"
 slint-ui = ["dep:slint"]
 
 [dependencies]
-windows-core = "=0.62.2"
+windows-core = "=0.101.0"
 windows = { version = "=0.62.2", features = [
   "Win32_Media_Audio_Endpoints", "Win32_System_Com_StructuredStorage",
   "Win32_System_Variant", "Win32_Devices_FunctionDiscovery",
