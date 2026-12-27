@@ -50,10 +50,10 @@ Rust позволяет выразить владение блоками, дер
 | [Сессии](https://learn.microsoft.com/en-us/windows/win32/coreaudio/audio-sessions) | ISimpleAudioVolume для громкости сессии. Перечисление и уведомления сверять при перезапуске процесса. Публичный универсальный API принудительного перемещения произвольной сессии не подтверждён. |
 | [Loopback процесса](https://learn.microsoft.com/en-us/samples/microsoft/windows-classic-samples/applicationloopbackaudio-sample/) | Пробовать по доступности API и версии ОС (образец указывает build 20348+). Проверять дерево процессов, защищённые потоки и двойную слышимость при мониторинге. |
 | [VST3](https://github.com/steinbergmedia/vst3sdk/blob/master/LICENSE.txt) | Текущий SDK MIT. Перед поставкой проверить зафиксированный tag, правила марки и каждую зависимость. Лицензии плагинов независимы. |
-| [VBAN](https://vb-audio.com/Voicemeeter/VBANProtocol_Specifications.pdf#page=5) | Проверить условия бесплатной базовой спецификации, атрибуцию, форматы PCM и ограничения расширений. Включать только по запросу в доверенной LAN. |
+| VBAN | Проверить условия бесплатной базовой спецификации, атрибуцию, форматы PCM и ограничения расширений. Включать только по запросу в доверенной LAN. |
 
-## Практика других проектов
+## Автономная работа
 
-[Аудиосессии EarTrumpet](https://github.com/File-New-Project/EarTrumpet) показывают пользу управления приложениями из трея. [MIT с исключениями](https://github.com/File-New-Project/EarTrumpet/blob/master/LICENSE) требует отдельно проверять ресурсы. [win-capture-audio](https://github.com/bozbez/win-capture-audio) демонстрирует выбор одного процесса для OBS, интерфейс интеграции ограничен хостом. [Synchronous Audio Router](https://github.com/eiz/SynchronousAudioRouter) связывает ASIO и виртуальные точки, полезен как пример динамического назначения портов, kernel-часть MIT, остальное под GPL. [Vidar](https://github.com/skraga/vidar) поясняет отдельную лицензию VB-CABLE при открытом приложении. [PipeDown](https://github.com/houseofbugs/PipeDown) тоже использует уже подписанный сторонний кабель. Использование такого пакета как обязательной зависимости противоречит требованию автономности.
+План RustMixer включает управление сессиями, выбор приложения, ASIO и динамическую публикацию собственных портов. Для системных портов требуется подписанный пакет проекта.
 
 Лицензии и условия поставки описаны в [отчёте](licensing.md). Сторонние микшеры и виртуальные кабели не требуются.

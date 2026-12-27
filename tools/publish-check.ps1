@@ -4,7 +4,7 @@ $ErrorActionPreference='Stop'
 $root=(Get-Item -LiteralPath $Bundle).FullName
 $evidence=Get-Content -Raw -LiteralPath "$root/acceptance.json" | ConvertFrom-Json
 if($Commit -notmatch '^[a-f0-9]{40}$' -or $evidence.revision -cne $Commit){throw 'Mismatched source revision'}
-foreach($check in 'potato','hardware','driverLifecycle','hlk','secureBoot','licenses','zeroCost','standalone'){
+foreach($check in 'resourceBudgets','roundTrip','stability','scaling','hardware','driverLifecycle','hlk','secureBoot','licenses','zeroCost','standalone'){
     if($evidence.$check -isnot [bool] -or !$evidence.$check){throw "Missing acceptance: $check"}
 }
 foreach($name in 'RustMixer-Setup.exe','RustMixer.sys','RustMixer.cat','RustMixer.inf','notices.txt','sources.zip'){

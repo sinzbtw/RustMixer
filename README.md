@@ -1,6 +1,6 @@
 # RustMixer
 
-**RustMixer is in early development.** It is an open-source audio mixer for Windows, written in Rust with a native Slint interface. The goal is to route microphones, applications and playback devices through a single audio graph, with separate mixes for monitoring, streaming and recording.
+**RustMixer is in early development.** RustMixer is a standalone, open-source audio mixer for Windows. Its Rust engine runs independently of the native Slint interface. The project aims to give you separate mixes for headphones, streams and recordings from microphones, apps and playback devices.
 
 ## What works today
 
@@ -67,7 +67,7 @@ cargo test --release --locked --all-features
 ./tools/verify.ps1
 ```
 
-GitHub Actions runs automated checks on standard hosted runners. Audio hardware tests and performance comparisons run locally. Results from VoiceMeeter Banana are provisional. A matched VoiceMeeter Potato benchmark is still required.
+GitHub Actions runs automated checks on standard hosted runners. We measure RustMixer on local Windows hardware with a fixed routing graph. The [performance protocol](docs/performance.md) sets targets for the whole application, including CPU, memory, GPU, round-trip latency, channel scaling and uninterrupted operation.
 
 ## Project resources
 

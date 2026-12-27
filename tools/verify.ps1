@@ -18,10 +18,6 @@ foreach ($doc in $files) {
 }
 $reports = Get-ChildItem "$root/docs/results" -Filter '*.csv'
 foreach ($item in $reports) {
-    if ($item.Name -eq 'virtual-reference.csv') {
-        if (@(Import-Csv $item.FullName).Count -ne 44) {throw 'Invalid clock series'}
-        continue
-    }
     $summary = & "$PSScriptRoot/summary.ps1" -File $item.FullName | Out-String -Width 200
     if ($summary -notmatch 'TOTAL\s+CPU') { throw "Invalid data: $item" }
 }
