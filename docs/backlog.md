@@ -11,7 +11,7 @@ Copy the first line into the issue title and the remaining lines into its body. 
 - [01.01 Standalone engine and IPC](issues/01.01.md)
 - [01.02 WASAPI and Device Manager](issues/01.02.md)
 - [01.03 Ring buffers and load](issues/01.03.md)
-- [02.01 Driver release gate](issues/02.01.md)
+- [02.01 Signing and driver distribution](issues/02.01.md)
 - [02.02 Virtual endpoint pairs](issues/02.02.md)
 - [02.03 Safe updates and removal](issues/02.03.md)
 - [03.01 Shared graph and routing matrix](issues/03.01.md)

@@ -16,7 +16,7 @@ SSL.com lists an indicative USD 349 per year for EV. Account separately for key 
 | [Scream](https://github.com/duncanthrax/scream) | Network sender. Older cross-signing has Secure Boot limitations. Does not provide a generic pair. |
 | [ACX](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/acx-audio-class-extensions-overview) | KMDF also requires signing. An APO processes an existing endpoint's stream. |
 
-No verified channel demonstrates a free independent submission for a new package. Recheck before stage 2. Options include a sponsoring organization with valid EV and build responsibility or independent user installation of a compatible, already signed device. The first requires an agreement. The second forfeits guaranteed independent distribution. Changing a signed package's INF requires signing the catalog again. Before integration verify source and binary provenance, distribution rights, CAT, chain, HVCI, Secure Boot, upgrade and removal in a clean VM. Do not install drivers on the user's machine for research.
+No verified channel demonstrates a free independent submission for a new package. Continue local unsigned builds. Recheck before committing to distribution. Options include a sponsoring organization with valid EV and build responsibility or independent user installation of a compatible, already signed device. The first requires an agreement. The second forfeits guaranteed independent distribution. Changing a signed package's INF requires signing the catalog again. Before integration verify source and binary provenance, distribution rights, CAT, chain, HVCI, Secure Boot, upgrade and removal in a clean VM. Do not install drivers on the user's machine for research.
 
 ### Candidate with a published signing claim
 

@@ -12,6 +12,8 @@ Warm up for 30 s and run at least 3 × 300 s per mode. Record mean, p50, p95, p9
 |---|---|---|
 | CPU | Mean ≤1% background and ≤3.3% with the mixer visible | Include audio, UI, hosts and driver, show spikes and DPC/ISR |
 | RAM | Total WS and total Private WS each ≤16,000,000 bytes in both modes | Include summed WS with a shared-page estimate and Private Bytes. Investigate and optimize any excess including 30–50 MB with the UI |
+
+**Memory accounting.** Working Set measures resident pages including shared mappings. Private Working Set counts only resident private pages. Private Bytes measures committed private memory, including nonresident pages. Never add these three observations together. During development show both 16,000,000-byte targets, record the excess and profile the largest contributors while independent implementation continues. Enforce both limits at product acceptance.
 | GPU | Background mean ≤0.1%, zero Presents from hidden windows. Visible mixer mean ≤1% | ETW by PID, p99 frame time ≤2 display intervals and p99 control response ≤50 ms |
 | Disk and network | Zero background disk I/O bytes after warmup and zero packets with networking off | ETW FileIO, DiskIO and TCP/IP. Measure requested recording and transmission separately |
 | RT | p99 processing ≤50% of period, maximum strictly below one period | T = 1000 × frames / Hz ms. At 128/48000 require p99 ≤1.333… ms. Zero heap operations, lock waits and file operations in processing |
@@ -29,7 +31,7 @@ Warm up for 30 s and run at least 3 × 300 s per mode. Record mean, p50, p95, p9
 python tools/resource_report.py --check window measurements/window-01.csv measurements/window-02.csv measurements/window-03.csv
 ```
 
-Exit code 0 means the selected checks passed. Code 1 indicates excess CPU or memory, insufficient repeats, duration or samples. Code 2 indicates invalid data. Each run needs ≥300 s and ≥100 samples. Reject inconsistent totals, negative or nonnumeric values, a changed process set and incomplete intervals. Process I/O counters combine disk and IPC. ETW, system overhead and hardware verification remain mandatory.
+Exit code 0 means the selected checks passed. Code 1 indicates excess CPU or memory, insufficient repeats, duration or samples. Code 2 indicates invalid data. Each run needs ≥300 s and ≥100 samples. Reject inconsistent totals, negative or nonnumeric values, a changed process set and incomplete intervals. Process I/O counters combine disk and IPC. ETW, system overhead and hardware verification remain mandatory. Use report mode during early development. The strict check is for a formal budget assessment. Early memory findings create optimization tasks while feature work continues.
 
 ## Available data
 

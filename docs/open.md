@@ -1,6 +1,11 @@
 # Outstanding checks and external conditions
 
-The [plan](plan.md) records entry into stage 1. Full acceptance includes every outstanding requirement here.
+The [plan](plan.md) tracks parallel engine, driver, routing and mixer work. Full acceptance includes all outstanding requirements here. Record the evidence from an unsuccessful attempt and identify what needs to change before retrying. Continue other tasks in the meantime.
+
+| Work | Current constraint | Resume when |
+|---|---|---|
+| [01.03 Endurance](issues/01.03.md) | Two incomplete logs. The pinned binary and offline checks now preserve and validate the counters. Continue other tasks during the active run | Inspect the final report or a specific failure. After another interruption, investigate process lifetime before repeating |
+| [02.01 Distribution](issues/02.01.md) | Signing and authorized installation require external evidence. Local code, builds, offline transport tests, UI and routing proceed | A verified free signing route or an authorized isolated test environment becomes available for the relevant check |
 
 | Task | Blocker | Required evidence |
 |---|---|---|
