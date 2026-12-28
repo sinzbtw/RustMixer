@@ -35,6 +35,12 @@ $engineId = (Get-Process -Name rustmixer-engine -ErrorAction Stop).Id
 ./target/release/rustmixer-engine.exe stop $engineId
 ```
 
+### Applying fader changes
+
+The IPC thread marks a gain update in progress before writing a port and publishes an even sequence afterwards. At each service boundary the engine makes at most one copy into preallocated storage. If a writer overlaps that copy, the running mix keeps the previous levels until a later event. A reopened group reads the current set again. The applied counter acknowledges the accepted ramp targets. At 48 kHz a transition takes 240 frames. The IPC counters keep their original 32-bit format.
+
+Tests cover a suspended writer, coalesced commands, reopening and 100,000 interleaved updates. The two-loopback allocator check at 48 kHz produced 1,439,520 frames in 30 s with zero observed allocator calls, losses, timeouts or deadline misses. Processing p99 was 21 µs and maximum 87 µs. The source peak was zero. A separate single-port recovery test with one injected failure produced 235,200 frames, one retry and the expected gap.
+
 ## Engine memory when opening devices
 
 The Slint client requests peak meters on all active ports for display. The engine and single-stream diagnostics resolve routes without activating meters on unrelated ports. Selected routes retain ID, direction and format checks and WASAPI activation.

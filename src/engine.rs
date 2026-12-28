@@ -349,6 +349,7 @@ impl Session {
             Some(Mixer::prepare(&capacity).map_err(|_| invalid("Invalid stereo plan"))?)
         };
         let mut scratch = vec![0.; 2 * largest];
+        let mut levels = vec![0; sources.len()];
         let mut applied = None;
         let ramp = (stats.rate as usize / 200).max(1);
         for source in sources.iter().rev() {
@@ -377,18 +378,14 @@ impl Session {
             let stamp = Instant::now();
             let mut frames = 0;
             if let Some(mixer) = &mut mix {
-                let version = control.revision.load(Acquire);
-                if applied != Some(version) {
-                    for (i, value) in control.levels.iter().enumerate() {
-                        if mixer
-                            .set_gain(i, value.load(Acquire) as f32 / 1000., ramp)
-                            .is_err()
-                        {
+                if let Some(version) = control.pending_levels(applied, &mut levels) {
+                    for (i, &value) in levels.iter().enumerate() {
+                        if mixer.set_gain(i, value as f32 / 1000., ramp).is_err() {
                             return Err(Error::from_hresult(E_UNEXPECTED));
                         }
                     }
                     applied = Some(version);
-                    control.applied.store(version, Release);
+                    control.applied.store(version as u32, Release);
                 }
                 for (i, source) in sources.iter_mut().enumerate() {
                     let channels = source.client.stream.channels;

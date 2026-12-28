@@ -5,7 +5,7 @@ use std::{
     ptr::{null, null_mut},
     sync::atomic::{
         AtomicBool, AtomicU32, AtomicU64,
-        Ordering::{Acquire, Relaxed, Release},
+        Ordering::{Acquire, Relaxed, Release, SeqCst},
     },
     thread::sleep,
     time::{Duration, Instant},
@@ -24,8 +24,9 @@ pub struct Control {
     pub xruns: AtomicU64,
     pub gaps: AtomicU64,
     pub applied: AtomicU32,
-    pub revision: AtomicU32,
-    pub levels: Box<[AtomicU32]>,
+    // Even generations identify complete updates. Only the IPC server writes.
+    sequence: AtomicU64,
+    levels: Box<[AtomicU32]>,
 }
 
 impl Control {
@@ -37,12 +38,26 @@ impl Control {
             xruns: 0.into(),
             gaps: 0.into(),
             applied: 0.into(),
-            revision: 0.into(),
+            sequence: 0.into(),
             levels: gains.iter().map(|&gain| AtomicU32::new(gain)).collect(),
         }
     }
 
-    /// Single control writer. The engine reads bounded per-source values at block boundaries.
+    /// One bounded pass on the audio thread. Ignore scratch on None.
+    /// All sequence and level operations use the same total order. A write
+    /// overlapping the copy leaves an odd or changed sequence at validation.
+    pub(crate) fn pending_levels(&self, applied: Option<u64>, scratch: &mut [u32]) -> Option<u64> {
+        let start = self.sequence.load(SeqCst);
+        let revision = start / 2;
+        if start & 1 != 0 || applied == Some(revision) || scratch.len() != self.levels.len() {
+            return None;
+        }
+        for (gain, value) in scratch.iter_mut().zip(&self.levels) {
+            *gain = value.load(SeqCst);
+        }
+        (self.sequence.load(SeqCst) == start).then_some(revision)
+    }
+
     fn apply(&self, port: u32, gain: u32) -> bool {
         if gain > 1000 {
             return false;
@@ -50,8 +65,9 @@ impl Control {
         let Some(value) = self.levels.get(port as usize) else {
             return false;
         };
-        value.store(gain, Release);
-        self.revision.fetch_add(1, Release);
+        self.sequence.fetch_add(1, SeqCst);
+        value.store(gain, SeqCst);
+        self.sequence.fetch_add(1, SeqCst);
         true
     }
 
@@ -62,7 +78,7 @@ impl Control {
             f32::from_bits(self.peak.load(Relaxed)),
             self.xruns.load(Relaxed),
             self.gaps.load(Relaxed),
-            self.revision.load(Acquire),
+            (self.sequence.load(SeqCst) / 2) as u32,
             self.applied.load(Acquire),
             self.levels
                 .iter()
@@ -472,6 +488,60 @@ mod tests {
         }
     }
     #[test]
+    fn audio_skips_incomplete_gains_and_coalesces_completed_commands() {
+        let control = Control::new(&[200, 400]);
+        let mut gains = [0, 0];
+        assert_eq!(control.pending_levels(None, &mut gains), Some(0));
+        assert_eq!(gains, [200, 400]);
+        assert_eq!(control.pending_levels(Some(0), &mut gains), None);
+
+        // Pause the writer between storing the first gain and committing it.
+        control.sequence.store(1, SeqCst);
+        control.levels[0].store(800, SeqCst);
+        assert_eq!(control.pending_levels(Some(0), &mut gains), None);
+        assert_eq!(gains, [200, 400]);
+        control.sequence.store(2, SeqCst);
+        assert!(control.apply(1, 0));
+        assert_eq!(control.pending_levels(Some(0), &mut gains), Some(2));
+        assert_eq!(gains, [800, 0]);
+        assert_eq!(Snapshot::parse(&control.report()).unwrap().revision, 2);
+
+        // Reopening a stream needs the last complete set even if no command changed.
+        gains.fill(0);
+        assert_eq!(control.pending_levels(None, &mut gains), Some(2));
+        assert_eq!(gains, [800, 0]);
+    }
+
+    #[test]
+    fn a_published_revision_identifies_the_entire_gain_vector() {
+        let control = Control::new(&[0, 0]);
+        std::thread::scope(|scope| {
+            let writer = scope.spawn(|| {
+                for n in 1..=50_000 {
+                    assert!(control.apply(0, n % 1001));
+                    assert!(control.apply(1, n % 1001));
+                }
+            });
+            let mut previous = None;
+            let mut gains = [0; 2];
+            loop {
+                if let Some(version) = control.pending_levels(previous, &mut gains) {
+                    let pairs = version / 2;
+                    assert_eq!(gains[0], ((pairs + version % 2) % 1001) as u32);
+                    assert_eq!(gains[1], (pairs % 1001) as u32);
+                    previous = Some(version);
+                }
+                if writer.is_finished() {
+                    break;
+                }
+            }
+            writer.join().unwrap();
+            assert_eq!(control.pending_levels(None, &mut gains), Some(100_000));
+            assert_eq!(gains, [50_000 % 1001; 2]);
+        });
+    }
+
+    #[test]
     fn check_wire_inputs_before_dispatch() {
         let request = Request::Level(1, 500);
         let data = request.encode();
@@ -483,7 +553,7 @@ mod tests {
         assert_eq!(Request::decode(&Request::Level(0, 1001).encode()), None);
         let control = Control::new(&[500, 500]);
         assert!(!control.apply(2, 1));
-        assert_eq!(control.revision.load(Relaxed), 0);
+        assert_eq!(control.sequence.load(Relaxed), 0);
         assert!(control.apply(1, 0));
         assert_eq!(control.levels[1].load(Relaxed), 0);
     }
