@@ -60,6 +60,12 @@ After adding reopening, another 30 s with two inputs in analysis mode produced 1
 
 The first long run stopped without a final report. The last of 27 samples at 811.56 s showed 38,949,120 frames with zero xruns and gaps. The [script](../tools/soak.ps1) pins the binary SHA-256, polls the same instance over IPC, checks elapsed time and validates final counters. A 12 s control series yielded 576,000 frames, three successful polls and zero xruns and gaps. The hour-long check requires a complete uninterrupted run.
 
+A second attempt retained 78 polls through 2,344 s. The last snapshot reported 112,505,760 frames and zero xruns or discontinuities. The final report was empty. The cause of interruption is unknown. Both partial traces remain outside the endurance results.
+
+The [offline check](../tools/check-soak.ps1) now reconciles final frame counts and checks the event count, recovery attempts, losses, peak processing cost and p99 against the period. At the 4,096 µs histogram ceiling, only a maximum within half the period can prove the p99 bound from those counters. The [CLI tests](../tools/cli-test.ps1) exercise the boundary and reject incomplete, inconsistent or over-budget reports using synthetic data.
+
+A 30 s control run used two software loopbacks at 48 kHz with 0.5 gain per source and a 10 ms period. The engine produced 1,438,560 frames over 30,044 ms. Five successful polls, zero stalls, timeouts, xruns, discontinuities or service overruns. Processing p99 was 30 µs and maximum 129 µs. Peak was zero. This verifies the reporting path and service timing under silence. The [full workload](performance.md) and hour-long run remain open.
+
 ## Results
 
 Windows 11 x64, shared 48 kHz, two channels. Tested physical capture and outputs separately without audible monitoring.

@@ -53,13 +53,8 @@ while (!$process.WaitForExit(1000*$Interval)) {
 $final=Get-Content -LiteralPath "$folder/final.txt"
 $final
 "polls=$count ipc_failures=$failed stalled=$stalled"
-$elapsedMs = if ($final.Count -eq 2 -and $final[0] -match '^elapsed_ms=(\d+) frames=(\d+) ') {
-    if ([long]$Matches[2] -lt $previous) {throw 'Final frame counter regressed'}
-    [long]$Matches[1]
-} else {throw 'Missing final counters'}
-if ($process.ExitCode -ne 0 -or $failed -or $stalled -or !$count -or $elapsedMs -lt 1000L*$Seconds -or
-    $final[0] -notmatch ' xruns=0 discontinuities=0 ' -or $final[1] -notmatch 'timeouts: 0,' -or
-    $final[1] -notmatch 'rate: 48000,' -or $final[1] -notmatch 'service_over_period: 0\s*\}' -or
-    $final[1] -notmatch 'non_finite: 0, clipped: 0,' -or $count -lt [math]::Floor($Seconds/($Interval+1))){
-    throw "Investigate the run before accepting results"
+if ($process.ExitCode -ne 0 -or $failed -or $stalled -or !$count -or
+    $count -lt [math]::Floor($Seconds/($Interval+1))) {
+    throw 'Incomplete polling or engine failure'
 }
+& "$PSScriptRoot/check-soak.ps1" -Report $final -Seconds $Seconds -Previous $previous
