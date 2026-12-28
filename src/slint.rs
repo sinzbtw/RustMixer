@@ -25,7 +25,7 @@ slint::slint! {
             padding: 16px;
             spacing: 12px;
             Text {
-                text: input ? "Capture" : "Playback";
+                text: input ? @tr("Capture") : @tr("Playback");
                 color: light ? #15212d : #f1f6ff;
                 font-weight: 700;
                 font-size: 18px;
@@ -63,7 +63,7 @@ slint::slint! {
                                 Text {
                                     width: 62px;
                                     horizontal-alignment: right;
-                                    text: row.level < -60 ? "N/A" : row.threshold + " dB";
+                                    text: row.level < -60 ? @tr("N/A") : row.threshold + " dB";
                                     color: root.light ? #38556a : #b6c8da;
                                 }
                             }
@@ -73,7 +73,7 @@ slint::slint! {
         }
     }
     export component Mixer inherits Window {
-        title: "RustMixer   /   Slint";
+        title: @tr("RustMixer   /   Slint");
         preferred-width: 940px; preferred-height: 700px;
         min-width: 640px; min-height: 360px;
         in property <[Channel]> sources;
@@ -98,10 +98,10 @@ slint::slint! {
                 spacing: 8px;
                 height: 36px;
                 Text { text: "RustMixer"; font-weight: 800; font-size: 22px; color: root.light ? #162134 : #ffffff; }
-                Button { text: "Swap"; clicked => { root.reverse = !root.reverse; } }
-                Button { text: "Theme"; clicked => { root.light = !root.light; } }
-                Button { text: "Inspect"; clicked => { root.detach(); } }
-                Button { text: "Tray"; clicked => { root.tray(); } }
+                Button { text: @tr("Swap"); clicked => { root.reverse = !root.reverse; } }
+                Button { text: @tr("Theme"); clicked => { root.light = !root.light; } }
+                Button { text: @tr("Inspect"); clicked => { root.detach(); } }
+                Button { text: @tr("Tray"); clicked => { root.tray(); } }
             }
             body := Rectangle {
                 left := Panel {
@@ -128,7 +128,7 @@ slint::slint! {
         }
     }
     export component Inspector inherits Window {
-        title: "RustMixer   /   Inspector";
+        title: @tr("RustMixer   /   Inspector");
         preferred-width: 515px; preferred-height: 110px;
         in property <string> summary;
         background: #1c222c;

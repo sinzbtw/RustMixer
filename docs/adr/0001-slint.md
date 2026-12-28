@@ -8,3 +8,7 @@ The constraints are native windows on Microsoft Windows, independent operation o
 - Prefer [ListView](https://docs.slint.dev/latest/docs/slint/reference/std-widgets/views/listview/) for variable strip counts, shared data across detached windows and visibility events in place of constant repainting. A hidden window stops polling. The tray retains a shell handler.
 - Apply §19 and the [protocol](../performance.md) to all processes and the driver together. High WS and p99 require Slint profiling and removal of redundant work. Release requires the full feature set and accessibility, including HiDPI, keyboard navigation and multiple monitors.
 - UI code stays under GPL-3.0-only. A separate [license review](../licensing.md) gates public distribution.
+
+## Localization
+
+Use English as the source language. Mark messages in Slint with `@tr` and pass variable values as arguments so each translation can choose their order. Preserve the spelling of product names and the device names reported by Windows. Keep dynamic client messages in the UI and machine-readable counters in the protocol. Build and apply translations on the UI thread. Before shipping a new language, check the mixer, inspector, tray and detached controls at different DPI settings for clipping and keyboard access.

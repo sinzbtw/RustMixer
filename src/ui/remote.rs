@@ -15,7 +15,7 @@ slint::slint! {
     import { Slider, ListView, Button } from "std-widgets.slint";
 
     export component EngineWindow inherits Window {
-        title: "RustMixer  /  Engine";
+        title: @tr("RustMixer  /  Engine");
         preferred-width: 610px;
         preferred-height: 510px;
         min-width: 465px;
@@ -42,8 +42,8 @@ slint::slint! {
                 VerticalLayout {
                     padding: 16px; spacing: 9px;
                     HorizontalLayout {
-                        Text { text: "Stereo bus   ·   Peak"; color: #dce8f7; }
-                        Text { text: root.db <= -60 ? "≤ −60 dBFS" : root.db + " dBFS";
+                        Text { text: @tr("Stereo bus   ·   Peak"); color: #dce8f7; }
+                        Text { text: root.db <= -60 ? @tr("≤ −60 dBFS") : root.db + " dBFS";
                             horizontal-alignment: right; color: #99b0c8; }
                     }
                     Rectangle {
@@ -55,9 +55,9 @@ slint::slint! {
                     }
                 }
             }
-            Text { text: "Input gain"; color: #dfe9f8; font-weight: 700; font-size: 17px; height: 26px; }
+            Text { text: @tr("Input gain"); color: #dfe9f8; font-weight: 700; font-size: 17px; height: 26px; }
             if root.gains.length == 0: Text {
-                text: root.connected ? "No capture ports" : "Waiting for engine";
+                text: root.connected ? @tr("No capture ports") : @tr("Waiting for engine");
                 color: #b5c8da; horizontal-alignment: center;
             }
             if root.gains.length > 0: ListView {
@@ -67,21 +67,21 @@ slint::slint! {
                     HorizontalLayout {
                         padding-right: 16px;
                         spacing: 14px;
-                        Text {width: 76px; text: "In " + (i + 1); color: #dfe9f8; }
+                        Text {width: 76px; text: @tr("In {}", i + 1); color: #dfe9f8; }
                         fader := Slider {
                             minimum: 0; maximum: 1000; value: gain;
                             enabled: root.connected;
                             released(n) => { root.commit(i,round(n)); }
                         }
                         Text {width: 70px; text: round(fader.value) / 10 + " %"; color: #dfe9f8; horizontal-alignment: right; }
-                        Button {text: "Mute"; enabled: root.connected && gain > 0; clicked => {root.commit(i,0);} }
+                        Button {text: @tr("Mute"); enabled: root.connected && gain > 0; clicked => {root.commit(i,0);} }
                     }
                 }
             }
             Text {text: root.totals; color: #acbdd2; overflow: elide; height: 22px;}
             HorizontalLayout {
                 Text {text: root.progress; color: #91a9c1; overflow: elide; vertical-alignment: center; }
-                Button {text: "Reconnect"; clicked => {root.refresh();}}
+                Button {text: @tr("Reconnect"); clicked => {root.refresh();}}
             }
         }
     }

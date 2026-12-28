@@ -42,6 +42,18 @@ Both series measure **Slint only**. Same PC, release, renderer, 22 devices and w
 
 [Before and after CSVs](results/) use slint-prev and slint-opt. Polling p95 for one and two windows was 30.822 and 30.702 ms before, 30.707 and 30.700 ms after. The tray registered one startup poll and Shell accepted the icon. The window had 820 active readings before the change. Signal was unaligned between runs with one run per case. Mean CPU with the inspector rose by 0.0208 percentage points and needs repeating. WS variation cannot be attributed solely to code changes. WS remains over 16 MB. Remeasure hiding with process release, engine total, GPU and p99 frame time. §19 budgets stand.
 
+### English UI and localization checks
+
+The release build with Slint `@tr` messages used the software renderer and enumerated 22 endpoints. Run `./tools/ui.ps1 -Seconds 15 -Run en-ui` on the local Windows rig. The executable measured 14,055,424 bytes. The [resource report](performance.md#automated-process-report) weights each sample by elapsed time. These are single short runs of the monitor process alone.
+
+| Mode | Samples | Time (s) | CPU (%) | WS (MiB) | Private WS (MiB) | Private Bytes (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| [Main window](results/slint-tr-window.csv) | 7 | 16.08 | 0.02431 | 24.73 | 5.95 | 6.72 |
+| [Inspector](results/slint-tr-inspector.csv) | 12 | 16.22 | 0.01606 | 24.98 | 6.21 | 6.96 |
+| [Tray](results/slint-tr-tray.csv) | 12 | 16.24 | 0 | 25.65 | 5.89 | 6.66 |
+
+The monitor alone exceeded the 16 MB working set limit in every mode. Private WS stayed below it. The small samples and uncontrolled meter activity limit comparisons with previous runs. Check retained resources after hiding the last window and repeat with the engine under the full protocol.
+
 ## Reproduction
 
 - Capture two states with `./tools/snapshot.ps1 -Case a`, restart, then `./tools/snapshot.ps1 -Case b -Compare a`. Use fresh names.
