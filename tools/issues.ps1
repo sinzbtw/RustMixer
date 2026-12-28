@@ -31,7 +31,7 @@ try{
         $title=$lines[0].Substring(2)
         if($lines[2] -notmatch '`([a-z0-9-]+)`'){throw "No label $key"}
         $labels=@($Matches[1],"stage-$($key.Substring(0,2))")
-        if ($lines[2] -match 'в работе') {$labels+='in-progress'}
+        if ($lines[2] -match 'in progress') {$labels+='in-progress'}
         if ($key -in '00.01','00.04','00.05','00.06') {$labels+='hardware-lab'}
         if ($key -in '00.03','02.01') {$labels+='signing'}
         $marker="<!-- RustMixer-task:$key -->"
@@ -50,7 +50,7 @@ try{
             }
             $body=($lines[2..($lines.Length-1)] -join "`n").Trim()
             $body=$body.Replace('](../',"]($root/blob/main/docs/")
-            $body+="`n`n[Исходная карточка]($root/blob/main/docs/issues/$key.md) · [План]($root/blob/main/docs/plan.md)`n`n$marker"
+            $body+="`n`n[Source card]($root/blob/main/docs/issues/$key.md) · [Roadmap]($root/blob/main/docs/plan.md)`n`n$marker"
             $issue=Api 'issues' @{title=$title;body=$body;labels=$labels}
             if(!$issue.number){throw "No issue $key"}
         }

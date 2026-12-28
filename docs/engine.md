@@ -1,32 +1,32 @@
-# Этап 1. Движок RustMixer
+# Stage 1. RustMixer engine
 
-В работе задачи [01.01](issues/01.01.md), [01.02](issues/01.02.md) и [01.03](issues/01.03.md). Процесс rustmixer-engine владеет аудиографом и MMDevice. В главном потоке служба команд, в рабочем — COM STA, event callbacks и MMCSS Audio на время обработки. Перед Start выбираются точные ID или однозначные friendly name. Движок проверяет направление, повтор идентификатора, обратный loopback со своего выхода, формат и частоту. Устройства по умолчанию остаются во владении Windows.
+Tasks [01.01](issues/01.01.md), [01.02](issues/01.02.md) and [01.03](issues/01.03.md) are in progress. The rustmixer-engine process owns the audio graph and MMDevice. Its main thread serves commands. The worker uses COM STA, event callbacks and MMCSS Audio during processing. Before Start choose exact IDs or unique friendly names. The engine checks direction, duplicate IDs, feedback from its own output via loopback, format and rate. Windows retains control of defaults.
 
-## Контракт запуска
+## Launch contract
 
-- Явно задайте --seconds 1…86400. Для микса укажите по источнику --capture или --loopback, селектор и коэффициент в тысячных долях 0…1000. Каждый выбранный вход даёт отдельный порт в порядке аргументов. Применяется линейный переход длительностью 5 мс.
-- --analyze передаёт обработанный микс на измерители. --silence-to имеет только один аргумент назначения, клиент постоянно передаёт WASAPI флаг SILENT, порты захвата запрещены. Для прослушивания существует отдельный явный --monitor-to с ID назначения. На рабочей конфигурации живой мониторинг не выполнялся.
-- Shared event-driven, одна частота в группе, f32. Mono-in разводится на обе стороны. Стереовходы сохраняют разделение, финальный стереовыход ограничен диапазоном [−1,1]. Счётчики отделяют клиппинг, разрывы драйвера, таймауты, потери, пустой render, p99 и максимум времени работы по событию. p99 в микросекундах насыщается при 4096. Сообщения о состоянии читаются с атомарных счётчиков. PCM обрабатывается только в памяти.
-- До запуска готовятся динамическая матрица SendLevel, план, очереди ограниченной ёмкости и временные буферы. Сумматор обрабатывает блоки до 128 кадров, хвост любой длины без изменения частоты или числа кадров. Это внутренний размер вычислительного блока. Устройство работает с действующим периодом Windows. Один рабочий поток обслуживает одну группу событий Windows, API ожидания допускает до 64 handles. Многогрупповой план под разные clock domains остаётся обязательным.
-- Для выхода через WASAPI число кадров задаётся свободным пространством render. Для внутреннего анализа доступный объём определяется пересечением очередей. При нуле данных на одном из входов выводит только общую часть. Длительное отсутствие второго потока требует обработки живости и ASRC. Обнаружение переполнения и счётчики сохраняются.
+- Specify --seconds 1…86400. For each source supply --capture or --loopback, a selector and a gain in thousandths from 0 to 1000. Each input receives a separate port in argument order. A linear ramp lasts 5 ms.
+- --analyze sends the processed mix to the meters. --silence-to takes one destination, continuously submits WASAPI SILENT and prohibits capture ports. Listening requires explicit --monitor-to with a destination ID. Live monitoring was not performed on the working setup.
+- Shared event-driven mode uses one rate per group and f32. Duplicate mono to both sides. Preserve stereo separation and clamp the final stereo output to [−1,1]. Counters distinguish clipping, driver discontinuities, timeouts, losses, empty render, p99 and maximum service time per event. Microsecond p99 saturates at 4096. Read status from atomic counters. PCM stays in memory.
+- Prepare the dynamic SendLevel matrix, plan, bounded queues and scratch space before start. The summing kernel handles up to 128 frames per block and tails of any length, preserving frame count and rate. This is the internal computation quantum. The device keeps the current Windows period. A worker serves one Windows event group. The wait API supports up to 64 handles. A multi-group plan for different clock domains remains mandatory.
+- WASAPI output takes as many frames as render space permits. Internal analysis uses the intersection of the queues. A starved input limits output to the common portion. Extended loss of the second stream needs liveness handling and ASRC. Overflow detection and counters remain.
 
-## Повторное подключение
+## Reconnection
 
-Ключ `--recover` явно разрешает восстановление группы потоков. Его можно добавить к любому сценарию движка. При первом запуске каждая точка должна быть доступна. Движок разрешает имя один раз, сохраняет точный ID и направление. Совпадение имени нового устройства с именем прежнего не даёт доступа к его аудио. После потери устройства или аудиослужбы движок освобождает старые потоки, выходит из MMCSS и повторяет перечисление с паузами 100, 200, 400 и далее 800 мс. Окно повторов ограничено десятью секундами и общей длительностью запуска. Во время паузы stop опрашивается каждые 20 мс. Отказ доступа, несовместимый формат и ошибочный маршрут завершают запуск.
+Add `--recover` to any engine scenario to opt into stream-group recovery. Each endpoint must be available initially. Resolve a name once, then retain the exact ID and direction. A new device with the old name gets no access to that route. After device or audio-service loss, release old streams, leave MMCSS and retry enumeration after 100, 200, 400 and then 800 ms. The retry window is bounded by ten seconds and the overall run time. Check stop every 20 ms during backoff. Access denial, incompatible format or invalid routing terminates the run.
 
-Восстанавливается вся текущая группа синхронных потоков. Новый микшер создаётся с пустыми очередями и заново читает актуальные уровни IPC. Ревизия, PID, накопленные кадры и счётчики сохраняются. Разрыв увеличивает discontinuities, пик сбрасывается на время простоя, итоговый отчёт содержит reopen_attempts. Непрерывность при физической потере устройства требует отдельного испытания.
+Reopen the entire synchronous group. The new mixer starts with empty queues and reads current IPC levels again. Preserve revision, PID, cumulative frames and counters. An interruption increments discontinuities, the current peak resets during downtime and the final report includes reopen_attempts. Physical device loss requires separate continuity testing.
 
-Локальный интеграционный тест `local_reopen_after_invalidation` открывает один явно выбранный WASAPI loopback и имитирует ошибку AUDCLNT_E_DEVICE_INVALIDATED на входе в обработку. Без флага движок вернул ошибку после одного старта. С флагом открыл те же порты и за 5 с получил 234 240 кадров на 48 кГц, одну повторную попытку, один ожидаемый разрыв, 0 таймаутов и потерь. p99 обработки 23 мкс, максимум 160 мкс. Состояние устройств Windows в этом тесте сохранено. Физическое переподключение и выход из сна остаются в [плане](issues/01.02.md).
+The local integration test `local_reopen_after_invalidation` opens one explicitly selected WASAPI loopback and injects AUDCLNT_E_DEVICE_INVALIDATED at service entry. Without the option the engine returned an error after one start. With the option it reopened the same ports and delivered 234,240 frames at 48 kHz over 5 s with one retry, one expected interruption, zero timeouts and zero losses. Service p99 was 23 µs, maximum 160 µs. Windows device state stayed intact. Physical reconnection and wake remain [planned tests](issues/01.02.md).
 
-## Изменения списка устройств
+## Device list changes
 
-В Slint и диагностике `devices --watch=10` действует подписка IMMNotificationClient. Callback устанавливает атомарные флаги. Изменение ролей Windows учитывается отдельно. При изменении состава, состояния, формата или имени видимый интерфейс группирует события за 175 мс и перечитывает устройства. При ошибке оставляет предыдущий список и повторяет попытку через 2 с. В трее обновление отложено до возврата окна. Локальный порог хранится по непрозрачному ID до закрытия приложения. Смена роли по умолчанию не перенаправляет поток.
+Slint and `devices --watch=10` subscribe through IMMNotificationClient. The callback sets atomic flags. Windows role changes are tracked separately. For topology, state, format or name changes the visible UI coalesces events over 175 ms and enumerates again. On failure keep the old list and retry in 2 s. Tray mode defers refresh until restore. Store the local threshold by opaque ID until exit. Changing the default role does not retarget the stream.
 
-На локальном стенде операция регистрации, повторной инвентаризации и снятия подписки за 10 с прошла на 22 активных точках. При контрольном перечитывании для всех 22 сохранились заданные в памяти пороги. За время наблюдения получено 0 пакетов изменений. Отдельный тест COM вызывает 100 уведомлений о состоянии и одно об изменении формата, проверяет объединение событий и независимость смены роли. Реальное отключение, сон и возобновление потока нужно проверить отдельно.
+On the local rig, registration, re-enumeration and unsubscribe worked over 10 s with 22 active endpoints. A control refresh preserved in-memory thresholds for all 22. Zero batches of changes arrived during observation. A separate COM test triggers 100 state notifications and one format notification to check coalescing and independence from role changes. Actual removal, sleep and stream resumption require separate checks.
 
-## Управление из другого процесса
+## Control from another process
 
-Запустите автономный экземпляр в первом терминале. Во втором в том же сеансе используйте PID, предварительно сверив имя процесса. Клиенты завершаются сразу после ответа. Уровень 0 — плавное приглушение, 1000 — единичный уровень. Сервер отвечает номером принятой перемены, поле applied показывает последнюю принятую RT-команду на границе обработки. Peak в status — последняя величина, в финальной статистике — максимум всего теста.
+Start the standalone instance in the first terminal. In a second terminal in the same session use its PID after verifying the process name. Clients exit after receiving a response. Level 0 fades to silence and 1000 is unity. The server acknowledges a revision. The applied field identifies the latest command accepted at an RT processing boundary. Peak in status is the latest value. The final report gives the run maximum.
 
 ```powershell
 $engineId = (Get-Process -Name rustmixer-engine -ErrorAction Stop).Id
@@ -35,65 +35,65 @@ $engineId = (Get-Process -Name rustmixer-engine -ErrorAction Stop).Id
 ./target/release/rustmixer-engine.exe stop $engineId
 ```
 
-## Память движка при открытии устройств
+## Engine memory when opening devices
 
-Клиент Slint запрашивает peak meter на всех активных портах для индикации. Движок и диагностические утилиты для отдельных потоков разрешают маршруты без активации измерителей на посторонних портах. ID, направление, проверку формата и активацию WASAPI для маршрутов сохраняем.
+The Slint client requests peak meters on all active ports for display. The engine and single-stream diagnostics resolve routes without activating meters on unrelated ports. Selected routes retain ID, direction and format checks and WASAPI activation.
 
-Локальная серия A/B на Windows 11 x64. A — предыдущая release-сборка с измерителями. B — перечисление без измерителей. Порядок A/B/B/A/A/B. В каждой серии только движок без окна, два одинаковых loopback по 48 кГц, уровень 0,5 на каждом, сигнал нулевой. Запуск 24 с, прогрев 3 с, сбор 14 с через `./tools/measure.ps1 -ProcessIds $engineId -Seconds 14 -Case routes01`. На время прогона работал ещё один тестовый экземпляр RustMixer. Выбор PID позволяет изолировать расходы одного экземпляра.
+Local A/B on Windows 11 x64. A was the previous release build with meters. B enumerated without meters. Order A/B/B/A/A/B. Each series ran the headless engine on the same two 48 kHz loopbacks, gain 0.5 each, zero input signal. Duration 24 s, warmup 3 s, sampling 14 s with `./tools/measure.ps1 -ProcessIds $engineId -Seconds 14 -Case routes01`. A separate RustMixer test instance ran concurrently. PID selection isolates one instance's costs.
 
-| Сборка | Выборки | CPU ср. / max, % системы | WS, МиБ | Private WS, МиБ | Private Bytes, МиБ |
+| Build | Samples | Mean / max CPU, % of system | WS, MiB | Private WS, MiB | Private Bytes, MiB |
 |---|---:|---:|---:|---:|---:|
-| A | 33 | 0,0317 / 0,1895 | 12,6250 | 1,7682 | 2,3776 |
-| B | 33 | 0,0231 / 0,1924 | 12,5352 | 1,7070 | 2,3138 |
+| A | 33 | 0.0317 / 0.1895 | 12.6250 | 1.7682 | 2.3776 |
+| B | 33 | 0.0231 / 0.1924 | 12.5352 | 1.7070 | 2.3138 |
 
-Разница средних WS составила 92 КиБ, Private WS — около 63 КиБ. В каждой серии процесс обработал от 1 151 520 до 1 152 000 кадров, xrun и discontinuities 0. Все значения памяти в таблице — средние. Малое число отсчётов и общая фоновая нагрузка ограничивают выводы о CPU. Для [системного бюджета](performance.md) остаются полноценные серии с активным сигналом, UI и расходами аудиослужбы.
+Mean WS differed by 92 KiB and Private WS by about 63 KiB. Each run processed 1,151,520–1,152,000 frames with zero xruns or discontinuities. Memory figures are means. Small sample counts and shared background load limit CPU conclusions. The [system budget](performance.md) still needs full runs with active signal, UI and audio service costs.
 
-## Память и длительный прогон
+## Memory and endurance
 
-Тест `cargo test --release --locked --test rt_memory` ставит счётчик только в тестовом процессе. Сначала проверяет хук на явном выделении и освобождении памяти. После подготовки очередей выполняет 4096 итераций с блоками 1/127/128/129/480, одно- и двухканальными пакетами, паузами, сменой gain, переполнением и опустошением колец. Зарегистрировано 0 операций аллокатора в этом участке.
+`cargo test --release --locked --test rt_memory` adds a counter to the test process only. First verify the hook with an explicit allocation and free. After queue setup run 4,096 iterations with 1/127/128/129/480-frame blocks, mono and stereo packets, pauses, gain changes, ring overflows and drains. The measured section recorded zero allocator operations.
 
-Для локальной проверки задайте идентификаторы двух разрешённых выходов в переменных процесса `RUSTMIXER_TEST_LOOPBACK_A` и `RUSTMIXER_TEST_LOOPBACK_B`. Запустите `cargo test --release --locked --test rt_memory -- --ignored --nocapture` в интерактивном сеансе. Движок анализирует два потока loopback без записи и воспроизведения. Тест включается явно.
+For local tests set two approved output IDs in the process environment variables `RUSTMIXER_TEST_LOOPBACK_A` and `RUSTMIXER_TEST_LOOPBACK_B`. Run `cargo test --release --locked --test rt_memory -- --ignored --nocapture` interactively. The engine analyzes two loopback streams without recording or playback. The test requires explicit opt-in.
 
-После добавления автоматического завершения наблюдения при ошибке повторили тест. При 48 кГц за 30 с поступили 6000 пакетов, 2 880 000 входных и 1 440 000 выходных кадров, 5999 событий. Пик микса 0,005928. p99 обслуживания 24 мкс и максимум 118 мкс при периоде 10 мс. Между началом и окончанием сервисного цикла на потоке зафиксировано 0 операций Rust GlobalAlloc, 0 таймаутов, разрывов и нарушений периода. Внутренние выделения Windows и ожидания блокировок требуют отдельной трассировки.
+Repeated after adding automatic cleanup of the observer on errors. At 48 kHz over 30 s we received 6,000 packets, 2,880,000 input and 1,440,000 output frames, 5,999 events. Mix peak 0.005928. Service p99 24 µs and maximum 118 µs with a 10 ms period. The service thread recorded zero Rust GlobalAlloc operations, timeouts, discontinuities or period violations between loop entry and exit. Windows internal allocations and lock waits need separate tracing.
 
-После добавления повторного открытия выполнены ещё 30 с с двумя входами в режиме анализа. При пике 0 получены 1 439 520 кадров, p99 31 мкс, максимум 90 мкс. Число выделений и освобождений в тестовом аллокаторе, таймауты, xrun, разрывы и повторные открытия равны нулю.
+After adding reopening, another 30 s with two inputs in analysis mode produced 1,439,520 frames with peak 0, p99 31 µs and maximum 90 µs. Zero test allocator allocations or frees, timeouts, xruns, gaps and reopens.
 
-Первый длительный запуск остановился без итогового отчёта. Последняя из 27 точек за 811,56 с содержит 38 949 120 кадров, 0 xrun и разрывов. [Сценарий](../tools/soak.ps1) закрепляет SHA-256 бинарника, опрашивает тот же экземпляр по IPC, сверяет продолжительность и проверяет финальные счётчики. Контрольная серия 12 с дала 576 000 кадров, 3 успешных опроса, 0 xrun и разрывов. Для часовой проверки требуется полный непрерывный прогон.
+The first long run stopped without a final report. The last of 27 samples at 811.56 s showed 38,949,120 frames with zero xruns and gaps. The [script](../tools/soak.ps1) pins the binary SHA-256, polls the same instance over IPC, checks elapsed time and validates final counters. A 12 s control series yielded 576,000 frames, three successful polls and zero xruns and gaps. The hour-long check requires a complete uninterrupted run.
 
-## Результаты
+## Results
 
-Windows 11 x64, shared 48 кГц, 2 канала. Физический вход и выходы проверялись раздельно без слышимого мониторинга.
+Windows 11 x64, shared 48 kHz, two channels. Tested physical capture and outputs separately without audible monitoring.
 
-1. Реальный USB capture в автономном процессе в течение 15 с. 720 480 кадров, 1501 пакет, 0 пропусков и разрывов, p99 17 мкс, максимум 50 мкс. Сигнал около нижней границы. В отдельном интерактивном сеансе короткий клиент прочёл status, изменил gain порта 0 с 500 до 125, получил applied=1 через 350 мс и остановил процесс. Между чтениями прошли дополнительные 20 640 кадров. Попытки доступа из изолированного контекста возвращали Access denied, проверку под другим SID ещё нужно провести.
-2. На двух существующих программных точках по 48 кГц с loopback в режиме анализа первым замером за 5 с зафиксировано 480 пропущенных кадров на стыке. Причина — ранний приход первого потока запускал потребление следующего блока до получения соответствующей порции второго. Для шины анализа исправили расчёт доступной части по минимуму заполнения всех входов, добавили регрессионный тест в src/mix.rs. Объём буфера не увеличивали.
-3. Повторный release-прогон 74 с, 14 799 пакетов, принято 7 103 520 кадров, обработано 3 551 520 кадров стерео. На одном входе к моменту остановки остались 480 кадров. Пик суммарного сигнала 0,005926132. Нет пропусков, разрывов, потерь, нечисловых значений и клиппинга по доступным счётчикам. p99 обработки события 22 мкс, максимум 130 мкс при периоде 10 000 мкс. Доля времени обработки на p99 — 0,22% периода. Сопоставимую физическую задержку эта статистика не измеряет.
-4. Локальные счётчики за 60 с внутри того же прогона, 40 выборок. CPU среднее / p95 / максимум 0,04 / 0,10 / 0,19% от системы. Средний WS 12,72 МиБ, Private WS 1,77 МиБ, Private Bytes 2,38 МиБ. IODataBytesPersec по выборке 0. [Исходные данные](results/engine-v1-sync.csv). В этот момент работал только процесс движка RustMixer. Расход аудиослужбы Windows, стороннего драйвера, GPU и ETW ещё предстоит отделить.
-5. Выходы USB и встроенной карты заняты. Автоматического переназначения нет. Физическая задержка, слышимое сведение физических источников, часовой soak и соблюдение [бюджетов RustMixer](performance.md) не подтверждены. Рассинхронизация независимых кварцев, преобразование частоты, полный lifecycle при hotplug, профили и безопасный IPC со всеми клиентами входят в следующие задачи.
+1. A real USB capture stream ran standalone for 15 s. It delivered 720,480 frames in 1,501 packets with no drops or discontinuities, p99 17 µs, maximum 50 µs. Signal near the floor. In a separate interactive session a short-lived client read status, changed port 0 gain from 500 to 125, observed applied=1 after 350 ms and stopped the process. The frame count grew by 20,640 between reads. An isolated context returned Access denied. Testing another SID remains open.
+2. On two existing 48 kHz software endpoints in loopback analysis mode the first 5 s run missed 480 frames at a boundary. The first stream's early arrival consumed the next block before the second stream delivered its part. Compute available analysis data as the minimum fill across all inputs. Added a regression test in src/mix.rs and kept the buffer size unchanged.
+3. Repeat release run of 74 s, 14,799 packets and 7,103,520 frames received, 3,551,520 stereo frames processed. One input retained 480 frames at stop. Mix peak 0.005926132. Counters showed no misses, discontinuities, drops, non-finite values or clipping. Service p99 22 µs, maximum 130 µs at a 10,000 µs period. p99 cost was 0.22% of period. This does not measure comparable physical latency.
+4. Local counters over 60 s of that run, 40 samples. CPU mean / p95 / max 0.04 / 0.10 / 0.19% of the system. Average WS 12.72 MiB, Private WS 1.77 MiB, Private Bytes 2.38 MiB. Sampled IODataBytesPersec 0. [Raw data](results/engine-v1-sync.csv). Only the RustMixer engine process was active. Windows audio service, third-party driver, GPU and ETW costs still need attribution.
+5. USB and onboard outputs were busy. No automatic reassignment. Physical latency, audible mixing of hardware sources, hour-long soak and [RustMixer budget compliance](performance.md) remain unverified. Independent oscillator drift, rate conversion, complete hotplug lifecycle, profiles and secure IPC for all clients remain planned work.
 
-## Ограничения измерений
+## Measurement limitations
 
-### Клиент Slint и непрерывность
+### Slint client and continuity
 
-Запустите движок в режиме анализа и выполните `./target/release/slint-lab.exe --engine $engineId` во втором терминале того же logon. Позиция порта совпадает с порядком запуска. Уровень — линейный gain по тысячным, команда Mute устанавливает 0. Для возврата задайте прежнее значение. Окно показывает peak общей шины, номер принятой и применённой ревизии и счётчики. При потере процесса редактирование блокируется, Reconnect запрашивает PID повторно. Входные уровни не сохраняются. Режим без --engine остаётся диагностикой endpoint с локальными порогами.
+Launch the engine in analysis mode and run `./target/release/slint-lab.exe --engine $engineId` in a second terminal in the same logon session. Port order matches launch order. Gain is linear in thousandths. Mute sets 0. Restore by entering the previous value. The window shows the shared bus peak, accepted and applied revisions and counters. Losing the process disables editing. Reconnect queries the PID again. Input levels are not persisted. Without --engine the client diagnoses endpoints with local thresholds.
 
-Данные читает отдельный рабочий поток. Очередь команд ограничена восемью слотами, канал ответов содержит один снимок. Пакет с неверной длиной, неизвестной версией, NaN, неподходящим числом или размером массива отклоняется. Обновление модели затрагивает изменившиеся поля. Клиент запрашивает состояние раз в 80 мс. Как только ответ на запрос или команду появляется в очереди, рабочий поток вызывает callback Slint через слабую ссылку. UI читает готовый снимок без ожидания следующего опроса. Флаг ожидающего опроса снимается только по его ответу. Размер канала ограничивает очередь уведомлений. Запросы останавливаются при свёрнутом окне, а вычисления RT продолжаются. Рендерер не выполняет pipe I/O.
+A worker thread reads the data. The command queue holds eight entries and the reply channel holds one snapshot. Reject wrong lengths, unknown versions, NaN, invalid counts or array sizes. Only changed fields update the model. Poll every 80 ms. When a query or command reply enters the queue, the worker invokes a Slint callback via a weak handle. The UI reads the ready snapshot immediately. Only a poll reply clears the pending poll flag. Channel capacity bounds pending notifications. Minimized windows stop polling while RT continues. The renderer performs no pipe I/O.
 
-В первом локальном тесте [10 запусков](../tools/client-soak.ps1) использовался один реальный программный loopback 48 кГц без акустического вывода. Девять окон завершились штатно и один раз аварийно завершили только тестовый клиент. Все 10 подключений показали рост кадров. Всего 228 снимков за 22,652 с. Проверены неизвестная версия и читатель, который держал соединение 700 мс без чтения ответа. Итог движка — 1 085 760 кадров, xruns=0, discontinuities=0, таймаутов 0, p99 26 мкс, максимум 154 мкс. Сигнал в этом тесте был нулевой. Подтверждена непрерывность по счётчикам и поступлению пакетов. Для приёмки другого SID и измерения реальной акустической непрерывности нужны отдельные условия.
+The first local [10-launch test](../tools/client-soak.ps1) used one real software loopback at 48 kHz with no acoustic output. Nine windows closed normally. The last test client alone was forcibly terminated. Frame counts rose on all ten connections. 228 snapshots over 22.652 s. Tested an unknown version and a reader holding the connection for 700 ms without reading. Engine total 1,085,760 frames, xruns=0, discontinuities=0, zero timeouts, p99 26 µs and max 154 µs. This test had zero signal. Packet delivery and counters confirm processing continuity. Separate conditions are required to test another SID and acoustic continuity.
 
-Во втором прогоне движок анализировал два локальных потока с gain 0,5. Запущено подключённое окно Slint. Стартовое значение 40 320 кадров, последнее значение в UI 3 775 680, после выхода UI независимый status показал 3 783 360, завершение по таймеру — 4 128 000. За 86 секунд 17 200 входных пакетов и 8 256 000 входных кадров, пик 0,0024127944. Зафиксировано 0 xrun, потерь, разрывов и клиппинга, p99 обслуживания 24 мкс, максимум 159 мкс.
+In the second run the engine analyzed two local streams at gain 0.5. A connected Slint window ran concurrently. Initial count 40,320 frames, last UI value 3,775,680, independent status after UI exit 3,783,360, final timer count 4,128,000. Over 86 s received 17,200 packets and 8,256,000 frames with peak 0.0024127944. Zero xruns, drops, discontinuities and clipping. Service p99 24 µs and max 159 µs.
 
-[Общий ресурсный замер](results/stage1-slint-remote.csv), 60 с, 40 выборок, Windows 11 x64, тот же класс нагрузки. Наблюдаемая нагрузка IO включает локальный канал и служебную трассировку в режиме измерения. Это не счётчик дисковой активности.
+[Combined resource measurement](results/stage1-slint-remote.csv), 60 s, 40 samples, Windows 11 x64, same workload class. Observed I/O includes the local pipe and instrumentation. It cannot isolate disk activity.
 
-| Компонент | CPU ср. / p95 / max, % | WS | Private WS | Private Bytes |
+| Component | CPU mean / p95 / max, % | WS | Private WS | Private Bytes |
 |---|---:|---:|---:|---:|
-| RustMixer Engine | 0,03 / 0,19 / 0,19 | 12,62 | 1,77 | 2,36 |
-| Slint-клиент | 0,16 / 0,29 / 0,48 | 21,87 | 4,01 | 4,75 |
-| Все процессы RustMixer | 0,19 / 0,39 / 0,67 | 34,49 | 5,78 | 7,12 |
+| RustMixer Engine | 0.03 / 0.19 / 0.19 | 12.62 | 1.77 | 2.36 |
+| Slint client | 0.16 / 0.29 / 0.48 | 21.87 | 4.01 | 4.75 |
+| All RustMixer processes | 0.19 / 0.39 / 0.67 | 34.49 | 5.78 | 7.12 |
 
-Память указана в МиБ. По суммарному WS текущий прогон превышает бюджет 16 МБ. В него попадают общие страницы и возможно их повторное включение. Суммарный Private WS и private commit ниже ориентира. Фактический расход всей системы с аудиослужбой и собственным драйвером остаётся открытым.
+Memory in MiB. Combined WS exceeds the 16 MB target. Shared pages may count more than once. Total Private WS and private commit are below the guide value. Full system usage including the audio service and our driver remains open.
 
-### Время ответа Slint
+### Slint response time
 
-В локальном [сценарии перезапусков](../tools/client-soak.ps1) флаг `--trace-ipc` фиксирует время от начала работы с запросом в IPC-потоке до обновления модели окна. За 10 запусков собрано 239 снимков. Медиана 12,844 мс, p95 25,426 мс, p99 27,870 мс, максимум 36,062 мс. При аварийном выходе последнего тестового окна движок продолжил обработку. За 22,687 с прошло 1 088 160 кадров при 48 кГц, пиковый уровень 0, 0 xrun и разрывов. Обработка на p99 заняла 23 мкс, максимум 155 мкс. Работал также отдельный тестовый движок с собственным PID. Измерение начинается после передачи команды рабочему потоку и заканчивается до Present. Физический отклик управления и отображения требует отдельной трассировки.
+The local [restart test](../tools/client-soak.ps1) uses `--trace-ipc` to time the IPC worker's request through the window model update. Ten launches yielded 239 snapshots. Median 12.844 ms, p95 25.426 ms, p99 27.870 ms and maximum 36.062 ms. The engine continued after a forced exit of the final test window. In 22.687 s it handled 1,088,160 frames at 48 kHz, peak 0 and zero xruns and gaps. Service p99 was 23 µs, max 155 µs. Another test engine ran under its own PID. Measurement starts after handing off to the worker and ends before Present. Physical input-to-display response needs a separate trace.
 
-Без физического loopback нельзя выводить задержку из времени обработки пакета. Зафиксированная нагрузка относится к одному сценарию движка. Сумму CPU, Private WS и остальных счётчиков для движка, UI, вспомогательных процессов и выделяемых расходов драйвера измерять единым запуском, по [общему протоколу](performance.md). Использование виртуальных точек было локальной проверкой совместимости системной аудиослужбы. RustMixer перечисляет доступные endpoints по API Windows и не зависит от конкретного изготовителя.
+Packet processing time cannot establish physical latency without physical loopback. The load figures describe one engine scenario. Measure total CPU, Private WS and all other costs together for engine, UI, helpers and attributable driver overhead under the [common protocol](performance.md). Virtual endpoints tested compatibility with the system audio service locally. RustMixer enumerates endpoints through the Windows API independently of the manufacturer.

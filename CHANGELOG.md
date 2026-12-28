@@ -1,20 +1,20 @@
-# Изменения RustMixer
+# RustMixer changelog
 
-## В разработке · этап 1
+## Unreleased · stage 1
 
-- Согласованы каналы Issues, Discussions и приватных сообщений об уязвимостях. Опубликован [кодекс поведения](CODE_OF_CONDUCT.md).
-- Для Cargo и GitHub Actions обновления сгруппированы по экосистеме и назначению. Включён анализ CodeQL для Rust, Python и workflow, добавлены правила целостности main.
+- Clarified the roles of Issues, Discussions and private vulnerability reporting. Published the [code of conduct](CODE_OF_CONDUCT.md).
+- Grouped Cargo and GitHub Actions updates by ecosystem and purpose. Enabled CodeQL for Rust, Python and workflows, and protected main history.
 
-- Автономный WASAPI Shared, обработка mono/stereo, микширование с раздельным gain и локальный IPC. Добавлена диагностика занятых устройств и служебной нагрузки.
-- Исправлена потеря хвоста при разном порядке прихода данных на аналитическую шину.
-- Зафиксирован Rust + Slint. Списки полос виртуализированы, при скрытии в трей опрос измерителей отключается.
-- Собственный драйвер вынесен в параллельную ветку плана. Открытые условия хранятся отдельно.
+- Added standalone WASAPI shared mode, mono/stereo processing, mixing with independent gains and local IPC. Added diagnostics for busy devices and service overhead.
+- Fixed tail loss when packets reach the analysis bus out of order.
+- Confirmed Rust + Slint. Strip lists are virtualized and meter polling stops in the tray.
+- Moved our driver to a parallel workstream. Outstanding gates are tracked separately.
 
-## Этап 0 · исследования
+## Stage 0 · research
 
-- Контракт жизненного цикла устройств Windows, проверка подписи и лаборатория нативного UI.
-- Два Windows-прототипа измерителей на общей модели Core Audio.
-- Чтение shared-форматов и периода, пороговые индикаторы и режим трея.
-- Проверяемый план суммирования с обнаружением циклов и затратами по размеру графа.
-- Собственные бюджеты RustMixer, шесть UI-измерений и сценарии локальных тестов.
-- Условия доступных аппаратных экспериментов и блокеры выделены в отдельные отчёты.
+- Windows endpoint lifecycle contract, signing checks and a native UI lab.
+- Two Windows meter prototypes sharing a Core Audio model.
+- Shared format and period queries, threshold indicators and tray mode.
+- Verifiable summation plan with cycle detection and graph-size cost measurements.
+- Independent RustMixer budgets, six UI measurements and local test scripts.
+- Separate reports for available hardware experiments and blockers.

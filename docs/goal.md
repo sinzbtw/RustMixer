@@ -1,16 +1,16 @@
-# Цель RustMixer
+# RustMixer project goal
 
-Создать и довести до ежедневного использования самостоятельную бесплатную аудиоплатформу для Windows 11 и совместимых систем Windows 10. Полный объём определяется решениями владельца, [архитектурой](architecture.md), [матрицей функций](features.md) и [правилами проекта](../AGENTS.md). Каждая строка [плана](plan.md) и [очереди](backlog.md) относится к приёмке полного продукта. Цель активна.
+Build an independent, free audio platform for everyday use on Windows 11 and compatible Windows 10 systems. Owner decisions, the [architecture](architecture.md), [feature matrix](features.md) and [project rules](../AGENTS.md) define the full scope. Every item in the [plan](plan.md) and [backlog](backlog.md) contributes to acceptance of the complete product. The goal is active.
 
-## Что должно работать к завершению
+## Required capabilities
 
-- Динамические реальные и виртуальные устройства, полосы, группы, шины, кабели и многоканальные маршруты без искусственных лимитов. Собственный подписанный драйвер RustMixer и управление жизненным циклом точек Windows без дубликатов и обязательных сторонних продуктов.
-- Автономный Rust-движок, обработка и синхронизация нескольких часов, восстановление после сбоев. Общая модель матрицы, классического микшера и визуального редактора узлов.
-- Rust + Slint, клавиатура, темы, масштабирование, перенос модулей между дисплеями, профили, редактор пространств, работа в фоне, изменение интерфейса без остановки звука.
-- Полный набор DSP, изолированный VST3, сессии приложений, профили и правила, макросы, MIDI, хоткеи и локальное API. Запись, soundboard, LAN-аудио, журнал и диагностика.
-- Воспроизводимые локальные проверки всех компонентов и системы, [критерии производительности RustMixer](performance.md) на каждом этапе и испытания 1/24/72 ч. Установщик, обновление, удаление, безопасная штатная подпись, контроль лицензий, тесты поставки. Внешняя публикация релиза требует разрешения.
-- Стандартный бесплатный CI, открытый исходный код, совместимая бесплатная поставка, независимость от сторонних микшеров, отсутствие телеметрии, платных функций и обязательной сети.
+- Dynamic hardware and virtual devices, strips, groups, buses, cables and multichannel routes without artificial limits. A signed RustMixer driver and Windows endpoint lifecycle management without duplicates or mandatory third-party products.
+- An independent Rust engine, processing across multiple clock domains, synchronization and fault recovery. A shared model for the routing matrix, classic mixer and visual node editor.
+- Rust + Slint with keyboard access, themes, scaling, module movement between monitors, profiles, a workspace editor, background operation and live UI changes without stopping audio.
+- The full DSP suite, isolated VST3 processing, application sessions, profiles and rules, macros, MIDI, shortcuts and a local API. Recording, soundboard, LAN audio, logging and diagnostics.
+- Reproducible local checks for individual components and the whole system, [RustMixer performance criteria](performance.md) at every stage and continuous runs of 1, 24 and 72 hours. Installation, updates, removal, standard secure signing, license checks and delivery tests. Public release requires approval.
+- Standard free CI, open source, compatible free distribution, independence from third-party mixers, no telemetry, paid features or mandatory network connection.
 
-Границы измерения включают все компоненты и системные расходы. Базовый граф должен выдерживать CPU ≤1% в фоне и ≤3,3% с окном, WS и Private WS ≤16 МБ, GPU ≤0,1% и ≤1% соответственно, 0 потерь. При 128 кадрах и 48 кГц p99 RTT ≤10 мс. Для всех форматов добавка к прямой петле ≤1 периода, p99 обработки ≤50% периода и максимум <100%. Проверять масштабирование до 128 полос и далее. Сверять регрессии между версиями RustMixer при неизменном графе. Сравнительные исследования других микшеров предназначены только для внутреннего архива.
+Measure all components and system overhead. The baseline graph must keep CPU at or below 1% in the background and 3.3% with the window open, WS and Private WS each at or below 16 MB, and GPU at or below 0.1% and 1% respectively, with zero losses. At 128 frames and 48 kHz, p99 RTT must be ≤10 ms. For every format, added latency over the direct loop must be ≤1 period, p99 processing ≤50% of the period and maximum <100%. Test scaling through 128 strips and beyond. Compare RustMixer revisions on an unchanged graph. Keep external comparative research in private archives.
 
-Статус приёмки определяется работающим кодом, аппаратными измерениями и доказательствами в связанных GitHub Issues. Если серьёзное внешнее ограничение остаётся, сохранить его в [реестре](open.md) с процедурой проверки и продолжать независимые задачи. Любой промежуточный milestone отражает готовность только соответствующей части.
+Acceptance requires working code, hardware measurements and evidence in the linked GitHub Issues. Record any significant external constraint in the [risk register](open.md) with steps to verify it, then continue independent work. Each intermediate milestone establishes readiness only for that part.

@@ -1,25 +1,25 @@
-# Лицензии. Проверка перед принятием решения о поставке
+# Licensing review before a distribution decision
 
-## Собственный код
+## Original code
 
-В [LICENSE](../LICENSE) текущая разбивка MIT для независимого движка и инструментов, GPL-3.0-only для src/slint.rs, src/ui/ и связанного исполняемого файла Slint. Cargo указывает license-file и publish=false. Единая лицензия релиза остаётся открытой. Для ядра под MIT можно сохранить совместимость с GPLv3. При объединении с GPL-версией Slint доступный целиком результат предоставляется по GPLv3. В самостоятельном бинарнике движка без Slint проверять только его фактическую цепочку. Разделение процессов само по себе не определяет лицензионный статус будущего объединённого продукта.
+[LICENSE](../LICENSE) assigns MIT to the independent engine and tools and GPL-3.0-only to src/slint.rs, src/ui/ and the combined Slint executable. Cargo uses license-file and publish=false. The license for the complete release remains open. The MIT core can stay compatible with GPLv3. A combined work with GPL Slint is distributed in full under GPLv3. Check the standalone engine without Slint against its actual chain. Process separation alone cannot determine the licensing status of a future combined product.
 
-Заголовки SPDX обеих частей интерфейса соответствуют LICENSE. При неполном распознавании смешанной лицензии GitHub сверять [условия дерева](../LICENSE) и [текст GPLv3](../LICENSE-GPL-3.0.txt) напрямую.
+Both UI components have SPDX headers consistent with LICENSE. If GitHub cannot identify the mixed license fully, consult the [tree terms](../LICENSE) and [GPLv3 text](../LICENSE-GPL-3.0.txt) directly.
 
 ## Slint
 
-В Cargo.lock Slint 1.19.1. У опубликованных пакетов три пути. Проверены локальные LICENSES из crates и [FAQ разработчика](https://slint.dev/faqs), [условия для открытых приложений](https://slint.dev/get-started/).
+Cargo.lock pins Slint 1.19.1. Published packages offer three paths. We checked local crate LICENSES, the [developer FAQ](https://slint.dev/faqs) and [open-source application terms](https://slint.dev/get-started/).
 
-1. GPL-3.0-only — текущий бесплатный открытый вариант. При передаче бинарника выполнить условия [§4–6 GPL](../LICENSE-GPL-3.0.txt), сохранить уведомления, обеспечить соответствующий исходный код с файлами генерации, сценариями сборки, версиями и изменениями. Подготовить комплект для каждого тега и способ доступа к нему до публикации. Верифицировать повторную сборку. Условие баннера из лицензии Royalty-free относится к другому варианту.
-2. [Royalty-free 2.0](https://slint.dev/legal/royalty-free/2.0/) допускает бесплатное встраивание в настольное приложение. Требуется AboutSlint по условиям §2(a) или легко доступный badge на публичной странице по §2(b). Условия ограничивают автономную поставку библиотеки и embedded. Самостоятельное распространение под этим договором не соответствует курсу на полностью открытые лицензии для всей сборки. Для RustMixer сохраняется GPL-путь.
-3. Коммерческий договор не входит в бюджет проекта.
+1. GPL-3.0-only is the current free open-source path. When distributing binaries comply with [GPL §§4–6](../LICENSE-GPL-3.0.txt), preserve notices and provide corresponding source, generator files, build scripts, versions and changes. Prepare a source kit and access method per tag before publication. Verify a repeat build. The Royalty-free banner condition belongs to a different license.
+2. [Royalty-free 2.0](https://slint.dev/legal/royalty-free/2.0/) allows free desktop integration. It requires AboutSlint under §2(a) or an accessible badge on a public page under §2(b). Conditions restrict standalone library distribution and embedded use. This agreement alone conflicts with our goal of open licenses for the entire build. RustMixer retains the GPL route.
+3. A commercial agreement exceeds the budget.
 
-## Проверка зафиксированного графа
+## Locked graph review
 
-В PowerShell выполнить `$items = @(./tools/licenses.ps1)`, затем `$items | Group-Object SPDX | Sort-Object Count -Descending`. Сценарий читает cargo metadata --offline --locked для x86_64-pc-windows-msvc, идёт от корня по normal и build с включёнными features и отделяет dev-only. В проверенном графе 304 сторонних пакета с учётом версий и build-зависимостей. До фильтра по достижимости декларацию license-file без license имел только корневой пакет. У 11 пакетов в полном целевом metadata есть альтернатива Slint. Присутствие backend-теста или Skia в metadata требует сверки с реальной линковкой. Счётчики cargo tree normal в предыдущем отчёте имеют другую область.
+In PowerShell run `$items = @(./tools/licenses.ps1)`, then `$items | Group-Object SPDX | Sort-Object Count -Descending`. The script reads cargo metadata --offline --locked for x86_64-pc-windows-msvc and walks normal and build edges with features enabled, separating dev-only dependencies. The reviewed graph contained 304 third-party packages counting versions and build dependencies. Before reachability filtering only the root declared license-file without license. Eleven packages in the full target metadata offer Slint alternatives. If backend tests or Skia appear, check actual linkage. Prior cargo tree normal counts have a different scope.
 
-Встречаются MIT, Apache-2.0, Unicode-3.0, BSD, ISC, Zlib, BSL-1.0 и выражения OR/AND. Зафиксировать выбранную ветку OR, выполнить все части AND и проверить каждый файл с собственными условиями. У windows и windows-sys доступны MIT/Apache-2.0. Внешние ресурсы, логотипы и пресеты, встроенные шрифты и зависимости proc-macro требуют ручного сопоставления с файлами пакета. Проверка SPDX в манифестах покрывает декларации. До выпуска нужен реестр notices и исходников фактически поставляемого дерева, отдельный аудит плагинов, установщика, SDK и RustSec. Проектные артефакты остаются локальными.
+Terms include MIT, Apache-2.0, Unicode-3.0, BSD, ISC, Zlib, BSL-1.0 and OR/AND expressions. Record the selected OR branch, satisfy all AND terms and check files with individual licenses. windows and windows-sys offer MIT/Apache-2.0. Manually match external resources, logos, presets, embedded fonts and proc-macro dependencies to package files. Manifest SPDX checks cover declarations. Before release inventory notices and sources in the actual distribution and audit plugins, installer, SDKs and RustSec separately. Artifacts stay local.
 
-## Отдельные компоненты
+## Individual components
 
-[Текущий VST3 SDK](https://github.com/steinbergmedia/vst3sdk/blob/master/LICENSE.txt) имеет MIT, существующие лицензии плагинов и условия товарных знаков самостоятельны. Для [ASIO SDK](https://www.steinberg.net/developers/) сверять конкретный дистрибутив и условия GPL до интеграции. Сторонние исполняемые файлы, лицензированные кабели и образцы драйверов в зависимости не добавлены. Применимость SYSVAD и условий WDK проверять при выборе кода для собственного пакета. Финальное решение о лицензии всей поставки принимается по фактически используемым исходникам после аудита.
+The [current VST3 SDK](https://github.com/steinbergmedia/vst3sdk/blob/master/LICENSE.txt) uses MIT. Plugin licenses and trademark terms remain independent. Check the precise [ASIO SDK](https://www.steinberg.net/developers/) distribution and GPL conditions before integration. No third-party executables, licensed cables or driver samples were added as dependencies. Assess SYSVAD and WDK terms before choosing code for our package. Decide final distribution licensing from the audited sources actually used.

@@ -1,25 +1,25 @@
-# Порядок поставки
+# Delivery workflow
 
-## Доступ к репозиторию
+## Repository access
 
-Основная ветка `main` принимает прямые fast-forward push. Активный набор правил защищает только её от удаления и перезаписи истории. Дополнительных условий для push, ревью и проверок перед слиянием нет. Для PR разрешён squash. После слияния GitHub удаляет ветку источника, когда у него есть такое право. Документация хранится в `docs/`. [Правила участия](../CONTRIBUTING.md) описывают каналы связи.
+The default branch `main` accepts direct fast-forward pushes. The active ruleset protects just that branch against deletion and history rewrites. There are no further push restrictions or mandatory pre-merge reviews or checks. PRs allow squash merging. GitHub deletes the source branch after merging where permitted. Documentation lives in `docs/`. The [contribution guide](../CONTRIBUTING.md) describes contact channels.
 
-## Проверки безопасности
+## Security checks
 
-- GitHub строит граф из Cargo.toml, Cargo.lock и workflow. Оповещения Dependabot и исправления безопасности включены. В [конфигурации](../.github/dependabot.yml) Cargo и Actions проверяются еженедельно. Группы minor и patch разделены по экосистеме и назначению. Major-обновления проверяются отдельно. При проверке Rust 0.x учитывать возможные несовместимости minor. Для Actions сверять полный SHA с релизом разработчика. Объединение изменений остаётся ручным.
-- CodeQL использует стандартную конфигурацию GitHub на обычном hosted runner. Проверять отчёты в Security → Code scanning, в том числе категорию Rust. Повторное задание CodeQL в YAML не требуется.
-- Secret scanning проверяет опубликованный код. Push protection помогает остановить отправку обнаруженных секретов. Включена [приватная передача отчётов](../SECURITY.md).
-- Для GITHUB_TOKEN на уровне репозитория выбран режим чтения. Создание и одобрение PR с этим токеном отключено. В [workflow](../.github/workflows/lab.yml) все обычные задания имеют только `contents: read`. Публикация по явно одобренному тегу — единственное исключение с `contents: write`. Внешние действия закреплены полными SHA и стандартный checkout не сохраняет полномочия для git push.
+- GitHub derives the dependency graph from Cargo.toml, Cargo.lock and workflows. Dependabot alerts and security fixes are enabled. The [configuration](../.github/dependabot.yml) checks Cargo and Actions weekly. Minor and patch groups are separate by ecosystem and purpose. Review major updates individually. Check Rust 0.x minor releases for compatibility breaks. Verify full action SHAs against publisher releases. Merge manually.
+- CodeQL uses GitHub default setup on a standard hosted runner. Check Security → Code scanning reports including Rust. No duplicate CodeQL job in YAML is required.
+- Secret scanning checks published code. Push protection helps stop detected secrets from leaving the machine. [Private reporting](../SECURITY.md) is enabled.
+- GITHUB_TOKEN defaults to read access at repository level. This token cannot create or approve PRs. Ordinary [workflow](../.github/workflows/lab.yml) jobs have only `contents: read`. Only publication on an explicitly approved tag receives `contents: write`. External actions are pinned to full SHAs. Standard checkout does not retain credentials for git push.
 
-## Сборка и поставка
+## Build and distribution
 
-Стандартные GitHub-hosted runners в публичном проекте используются для автоматической проверки push и pull request. CI фиксирует lockfile и SHA внешних действий. У checkout отключено хранение credentials. На fork PR используются только чтение и непривилегированные задачи. Подписывающие ключи в runner не загружаются.
+Standard GitHub-hosted runners check pushes and PRs in the public project. CI pins the lockfile and action SHAs. Checkout discards credentials. Fork PR jobs run unprivileged and read-only. Never upload signing keys to a runner.
 
-- Каждый push и PR проверяет форматирование, Clippy, сборку Windows с обеими группами features, тесты, связи документации и сценарии CLI. Цифровая оценка графа в CI служит наблюдением. Для проверки безопасности выделен независимый job с RustSec. Физические порты, аппаратные бюджеты и нагрузочные тесты проверяются только локально.
+- On each push and PR check formatting, Clippy, Windows builds with both feature sets, tests, documentation links and CLI scenarios. Graph timings in CI are observations. An independent job runs RustSec. Physical ports, hardware budgets and stress tests run locally only.
 
-Проверка безопасности на Windows применяет `python tools/test_audit.py` и `python tools/audit.py`. [Граница графа и разбор конкретного сообщения](../SECURITY.md) проверяются при каждом запуске начиная с полного отчёта RustSec без игнорирования по имени. Отсутствующий отчёт и нарушение целостности останавливают поставку.
-- Расписание собирает nightly и переносит бинарные файлы в короткоживущий артефакт проверки с лицензиями, lockfile и исходным архивом данной ревизии. Модуль драйвера и инсталлятор добавляются в матрицу после появления их исходников. До этого статус соответствующей проверки — недоступно. [Условие драйвера](signing.md).
-- Для автоматической публикации при Push по тегу vX.Y.Z и одновременно выставленных RUSTMIXER_APPROVED_TAG и RUSTMIXER_APPROVED_REVISION требуется разрешение владельца на конкретный тег, подписанный исходный пакет, успешно пройденные аппаратные испытания, доказательство согласованности tag и версии, проверенный подписанный Windows installer и собственный пакет. Реальная поставка до готовности этих компонентов и разрешения закрыта. Внешняя публикация репозитория и задач не даёт разрешения выпускать релиз.
-- Сохранить возможность воспроизвести сборку локально. Получить все зависимые пакеты через cargo fetch --locked, собрать cargo build --release --locked --features slint-ui. Сканировать приватные сведения до первой публикации и каждого push. При локальных путях, секретах или конфиденциальных данных блокировать отправку. По результатам обновлять [SECURITY](../SECURITY.md).
+On Windows run `python tools/test_audit.py` and `python tools/audit.py`. Verify the [dependency boundary and advisory assessment](../SECURITY.md) starting from the full RustSec report each time with no name-based exclusions. A missing report or integrity violation stops delivery.
+- Scheduled nightly builds include binaries, licenses, the lockfile and source archive for that revision in a short-lived verification artifact. Add the driver and installer to the matrix when their sources exist. Until then the relevant check is unavailable. [Driver gate](signing.md).
+- Automatic publication requires a vX.Y.Z tag push with both RUSTMIXER_APPROVED_TAG and RUSTMIXER_APPROVED_REVISION set, owner approval for the specific tag, a signed source package, passing hardware checks, matching tag and version, a verified signed Windows installer and our own package. Delivery stays blocked until ready and approved. Publishing the repository and tasks does not authorize a release.
+- Keep builds locally reproducible. Download dependencies with cargo fetch --locked and build with cargo build --release --locked --features slint-ui. Screen for private information before first publication and every push. Block local paths, secrets and confidential data. Update [SECURITY](../SECURITY.md) with findings.
 
-Скрипт tools/privacy.ps1 проверяет индекс, а с -History также историю всех ссылок и авторов. Учитываются файлы с индексом в Git, имена пакетов и содержимое текстовых объектов. Анализ включает проверку возможных секретов по шаблонам и требует дополнительной ручной проверки перед поставкой.
+tools/privacy.ps1 checks the index. With -History it also checks all ref histories and authors. It covers tracked files, package names and text contents. Pattern-based secret detection requires additional manual review before distribution.

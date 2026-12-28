@@ -1,15 +1,15 @@
-# Открытые проверки и внешние условия
+# Outstanding checks and external conditions
 
-Здесь хранятся неснятые требования. Граница перехода к 1 зафиксирована в [плане](plan.md), полная приёмка продукта включает все позиции.
+The [plan](plan.md) records entry into stage 1. Full acceptance includes every outstanding requirement here.
 
-| Задача | Что мешает закрытию | Какие данные закрывают условие |
+| Task | Blocker | Required evidence |
 |---|---|---|
-| [00.01 Бюджеты RustMixer](issues/00.01.md) | Доступны короткие прогоны движка и окна. Для физического RTT нужен изолированный стенд | [Базовый граф](performance.md), 3 × 300 с на режим, системные расходы, 100 импульсов в лаборатории, 1/24/72 ч и серия по числу каналов |
-| [00.03 Подпись](issues/00.03.md) | Нет подтверждённого бесплатного производителя с HDC и испытательной лаборатории | Проверяемое право бесплатной поставки и повторной сертификации собственного пакета, разрешения на внешнее взаимодействие, подпись и стенд. Блокирует поставку драйвера и приёмку функций системных портов |
-| [00.04 PnP](issues/00.04.md) | Повторное перечисление проверено. Транзакции установки требуют отдельного разрешения и двух чистых ОС | Win10/11, сравнение до/после install, upgrade, rollback, повторной установки, удаления и рестарта. Default roles, владельцы и сторонние экземпляры |
-| [00.05 Часы](issues/00.05.md) | Оба физических выхода заняты. Проверенный виртуальный путь не подтверждает независимость | На двух свободных физических часах 1 ч с контролем заполнения очереди и без него, ppm, артефакты и статистика срывов |
-| [00.06 Shared](issues/00.06.md) | Вход 48 кГц на нижней границе. Доступный текущий формат один. USB и встроенный выход заняты | Стенд с разрешёнными 44,1/48/96, активный источник, отключение и возврат, физический render, сон, перезапуск, ETW и часовые измерения |
-| [01.02 Физический микс](issues/01.02.md) | Разрешены раздельные измерения без слышимого мониторинга | Стенд с изолированным выходом и согласованным подключением. Проверить амплитуду, два источника, сквозную задержку и стабильность |
-| [04.01 Slint](issues/04.01.md) | Выбран стек. Доступна одна конфигурация DPI и ограниченное число реальных источников | Масштабирование физической нагрузки, GPU, p99 Present и p99 ввода, HiDPI и клавиатура. Отдельный аудит лицензий перед поставкой |
+| [00.01 RustMixer budgets](issues/00.01.md) | Short engine and window runs available. Physical RTT requires an isolated rig | [Baseline graph](performance.md), 3 × 300 s per mode, system overhead, 100 lab impulses, 1/24/72 h and channel scaling |
+| [00.03 Signing](issues/00.03.md) | No verified free publisher with HDC and test lab | Verifiable right to distribute and recertify our own package at zero cost, external collaboration permissions, signing and rig. Gates driver distribution and system port acceptance |
+| [00.04 PnP](issues/00.04.md) | Re-enumeration tested. Installation transactions need permission and two clean OS images | Windows 10/11 before and after install, upgrade, rollback, reinstall, removal and restart. Default roles, owners and unrelated instances |
+| [00.05 Clocks](issues/00.05.md) | Both physical outputs busy. The virtual path cannot demonstrate independence | One hour on two free physical clocks with and without queue-fill control, ppm, artifacts and drop statistics |
+| [00.06 Shared](issues/00.06.md) | The 48 kHz input is near the floor. One format available. USB and onboard outputs busy | Authorized 44.1/48/96 rig, active source, removal and return, physical render, sleep, restart, ETW and hour-long measurements |
+| [01.02 Physical mix](issues/01.02.md) | Separate measurements without audible monitoring are permitted | Rig with isolated output and agreed wiring. Verify amplitude, two sources, end-to-end latency and stability |
+| [04.01 Slint](issues/04.01.md) | Stack chosen. One DPI configuration and limited real sources available | Scale the physical workload, GPU, p99 Present and input, HiDPI and keyboard. Separate license audit before distribution |
 
-Открытые технические вопросы этапа 1 и результаты последующих проверок см. в [статусе движка](engine.md). Верификация полного состава лицензий и допустимости объединения остаётся условием внешней поставки. Публикация релиза требует отдельного согласия.
+See [engine status](engine.md) for stage 1 questions and subsequent tests. Complete licensing and compatibility checks before distribution. Public release requires separate consent.

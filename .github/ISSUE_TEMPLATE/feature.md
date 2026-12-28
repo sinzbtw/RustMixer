@@ -1,20 +1,20 @@
 ---
-name: Возможность
-about: Предложение для микшера
+name: Feature request
+about: Suggest a mixer feature
 title: "[Feature] "
 labels: enhancement
 ---
 
-Для вопросов по конфигурации используйте [обсуждения](https://github.com/sinzbtw/RustMixer/discussions). Уязвимости передавайте через [приватную форму](https://github.com/sinzbtw/RustMixer/security/advisories/new).
+For setup questions use [Discussions](https://github.com/sinzbtw/RustMixer/discussions). Report vulnerabilities [privately](https://github.com/sinzbtw/RustMixer/security/advisories/new).
 
-## Сценарий пользователя
+## User scenario
 
-Что требуется сделать и при какой конфигурации?
+What do you need to do and under which configuration?
 
-## Критерии приёмки
+## Acceptance criteria
 
-Как проверить результат и определить допустимую нагрузку?
+How can we verify the result and determine an acceptable load?
 
-## Альтернативы
+## Alternatives
 
-Стоимость, ограничения Windows, совместимость, лицензии и миграция.
+Consider cost, Windows limitations, compatibility, licensing and migration.

@@ -1,29 +1,29 @@
-# Контракты лаборатории и проект Control API
+# Lab contracts and control API design
 
-## Текущие точки входа
+## Current entry points
 
-- periods принимает длительность 1–300 с, по умолчанию 10 с. Открывает shared loopback на default console render, получает размер и флаги пакета и сразу освобождает его. Проверяемое значение — время между пробуждениями, в которые получен хотя бы один пакет. Нужны хотя бы два таких события. Данные их PCM не копируются и не читаются. Время без активного сигнала может приводить к таймаутам.
+- periods takes 1–300 seconds, default 10. It opens shared loopback on the default console render endpoint, reads packet size and flags and immediately releases the packet. It measures the time between wakes that deliver at least one packet. At least two such events are required. PCM is never read or copied. An inactive source can cause timeouts.
 
-- devices печатает активные capture/render, доступность peak meter и формат shared через IAudioClient3. Имя может содержать личные сведения. Вывод локальный.
-- win32-lab и slint-lab принимают --seconds=N, --tray, --inspector. При ограниченном времени выводят время до первого вызова ready, число опросов, p95 интервалов в мкс, число показаний выше −60 dB, пик WS и конечный PrivateUsage в байтах. Ноль опросов означает отсутствие выборки для p95.
-- graph-cost запускает микробенчмарк на численных массивах. Контракт Plan::compile принимает число входов, шин, длину блока и список направленных посылов. Индексация с нуля, сначала входы. Plan::process принимает строго inputs × frames отсчётов f32, возвращает срез buses × frames до следующего вызова. Некорректная длина отклоняется до изменения состояния.
+- devices lists active capture/render ports, peak meter availability and the shared format via IAudioClient3. Names can contain personal information. Output is local.
+- win32-lab and slint-lab accept --seconds=N, --tray and --inspector. Timed runs report time to the first ready call, poll count, p95 intervals in µs, readings above −60 dB, peak WS and final PrivateUsage in bytes. Zero polls means no p95 sample.
+- graph-cost benchmarks numerical arrays. Plan::compile takes input count, bus count, block length and directed sends. Indices start at zero with inputs first. Plan::process takes exactly inputs × frames f32 samples and returns a buses × frames slice valid until the next call. Invalid lengths fail before state changes.
 
-## Локальный IPC этапа 1
+## Stage 1 local IPC
 
-Сервер открывает локальный named pipe RustMixer.v1.PID, защищён DACL текущего logon SID и PIPE_REJECT_REMOTE_CLIENTS. Используется режим первой инстанции, клиент сравнивает PID с владельцем pipe и открывает без возможности impersonation. Один запрос на соединение. Таймаут обмена ограничен. Не отправлять PCM, конфигурации, учётные данные и персональные сведения.
+The server opens a local RustMixer.v1.PID named pipe with a DACL for the current logon SID and PIPE_REJECT_REMOTE_CLIENTS. It requests the first instance. The client compares the PID with the pipe owner and opens without permitting impersonation. One request per connection. Exchanges have a bounded timeout. Never send PCM, configurations, credentials or personal information.
 
-Сообщение 16 байт. Четыре ASCII-байта RM01, затем три u32 little-endian. Status — 0/0/0. Установить gain — 1/порт/тысячные от 0 до 1000. Stop — 2/0/0. Пакеты иных версий, размеров, недопустимые уровни и номера отклоняются. Ответ — локальный UTF-8 до 4096 байт. Назначение уровней идемпотентно по значению, счётчики revision и applied отличаются до обработки. Снимок полей читается раздельно. [Сценарий](engine.md).
+Each message contains 16 bytes. Four ASCII bytes RM01 precede three little-endian u32 words. Status uses 0/0/0, gain uses 1/port/permille in 0–1000 and stop uses 2/0/0. Reject unknown versions, incorrect lengths, invalid gains and indices. The local UTF-8 reply is limited to 4096 bytes. Setting levels is idempotent by value. The revision and applied counters differ until processing catches up. Snapshot fields are read individually. [Example](engine.md).
 
-## Проект полного IPC
+## Full IPC design
 
-Локальный именованный канал на сеанс с явным DACL для SID владельца и запретом удалённых клиентов. Проверять identity вызывающего и владельца сервера до обмена. Заголовок little-endian с версией, типом, длиной и request ID. Предварительный предел кадра 64 KiB, проверка до выделения. Более крупные снимки читать постранично с общей ревизией. Неподдерживаемая major завершает handshake. Ограничить очередь и частоту команд по клиенту. Любые вызовы парсера вне RT.
+Use a local named pipe per session with an explicit owner SID DACL and reject remote clients. Verify caller and server identity before exchanging data. Use a little-endian header with version, type, length and request ID. Check the provisional 64 KiB frame cap before allocation. Page larger snapshots with one shared revision. Reject incompatible major versions during the handshake. Bound queue depth and command rate per client. Keep parsing outside RT.
 
-| Операция | Вход | Условие применения и ответ |
+| Operation | Input | Conditions and response |
 |---|---|---|
-| Hello | major, minor, capabilities | Пересечение возможностей и epoch движка |
-| Snapshot | epoch, cursor | Список идентификаторов узлов, портов и связей, следующая страница |
-| Apply | epoch, revision, request ID, массив изменений | Проверить всю транзакцию. Accepted с номером плана, Applied только после переключения. При конфликте вернуть актуальную ревизию |
-| Subscribe | выбранные ID, предел частоты | Последний снимок с sequence, медленный читатель пропускает старые значения |
-| Diagnostics | период и разрешённые метрики | Счётчики без PCM, имён устройств, путей, PID, сетевых адресов и названий профилей |
+| Hello | major, minor, capabilities | Capability intersection and engine epoch |
+| Snapshot | epoch, cursor | Node, port and connection IDs plus the next page |
+| Apply | epoch, revision, request ID, change array | Validate the entire transaction. Return Accepted with a plan number, Applied only after switching. On conflict return the current revision |
+| Subscribe | Selected IDs, maximum frequency | Latest snapshot and sequence number. Slow readers skip older values |
+| Diagnostics | Interval and permitted metrics | Counters without PCM, device names, paths, PIDs, network addresses or profile names |
 
-Коды отказов InvalidLength, InvalidField, UnknownPort, Feedback, Busy, StaleRevision, Forbidden. Повтор одного request ID с тем же телом в пределах сессии получает сохранённый результат. Иной payload с тем же ID отвергается. После рестарта или истечения окна повторов сначала сверка снимка. IPC для драйвера отделён и не принимает произвольных путей, команд или адресов памяти. Сеть, выполнение пользовательских скриптов и WebSocket требуют отдельного проекта протокола. На этапе 1 реализован ограниченный контракт RM01. Транзакции, защита от повторного применения и подписки потребуют отдельной версии.
+Failure codes include InvalidLength, InvalidField, UnknownPort, Feedback, Busy, StaleRevision and Forbidden. Reusing a request ID with the same body in a session returns the cached result. Reject different payloads with the same ID. Reconcile a snapshot first after restart or replay-window expiry. Driver IPC is separate and accepts no arbitrary paths, commands or memory addresses. Network access, user scripts and WebSocket require a separate protocol design. Stage 1 implements the limited RM01 contract. Transactions, replay protection and subscriptions require a separate version.

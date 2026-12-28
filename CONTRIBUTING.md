@@ -1,20 +1,20 @@
-# Участие в RustMixer
+# Contributing to RustMixer
 
-При участии соблюдайте [кодекс поведения](CODE_OF_CONDUCT.md). Уязвимости сообщайте через [приватный канал](SECURITY.md#как-сообщить-об-уязвимости).
+Follow our [code of conduct](CODE_OF_CONDUCT.md). Report vulnerabilities through the [private channel](SECURITY.md#report-a-vulnerability).
 
-## Куда обратиться
+## Where to start
 
-- Задайте вопрос об установке, маршрутах или оборудовании в [Discussions](https://github.com/sinzbtw/RustMixer/discussions).
-- Для воспроизводимой ошибки используйте [шаблон ошибки](https://github.com/sinzbtw/RustMixer/issues/new?template=bug.md), для конкретного предложения — [шаблон функции](https://github.com/sinzbtw/RustMixer/issues/new?template=feature.md). Можно создать и [свободную задачу](https://github.com/sinzbtw/RustMixer/issues/new).
-- Перед отправкой исправления проверьте [открытые задачи](https://github.com/sinzbtw/RustMixer/issues) и заполните [шаблон PR](.github/PULL_REQUEST_TEMPLATE.md). При аппаратных изменениях перечислите фактически выполненные тесты. Сохраните приватные журналы локально.
+- Ask installation, routing or hardware questions in [Discussions](https://github.com/sinzbtw/RustMixer/discussions).
+- Use the [bug template](https://github.com/sinzbtw/RustMixer/issues/new?template=bug.md) for reproducible problems and the [feature template](https://github.com/sinzbtw/RustMixer/issues/new?template=feature.md) for specific proposals. You can also [start a blank issue](https://github.com/sinzbtw/RustMixer/issues/new).
+- Check [open issues](https://github.com/sinzbtw/RustMixer/issues) and fill in the [PR template](.github/PULL_REQUEST_TEMPLATE.md) before submitting a fix. List the hardware tests you actually performed. Keep private logs local.
 
-## Подготовка изменения
+## Preparing a change
 
-Перед изменением прочтите [ограничения](AGENTS.md), [план](docs/plan.md) и [локальные задачи](docs/backlog.md). Выберите одну проверяемую задачу. Пишите заголовок по-английски либо по-русски и кратко опишите эффект для пользователя.
+Read the [constraints](AGENTS.md), [plan](docs/plan.md) and [local tasks](docs/backlog.md) first. Pick one verifiable task. Use English for commit messages, source comments, documentation, issues, reviews, pull requests and public discussions. Explain what users will notice. Keep the English and Russian README versions in sync in each change.
 
-1. Соберите исходный вариант и зафиксируйте сценарий измерения.
-2. Для изменений владения графом, ABI, бюджета или лицензий приложите техническое обоснование, варианты и критерий пересмотра. Изменение ограничений требует отдельного согласования.
-3. Добавьте проверку конкретного риска, обновите руководство и журнал изменений. Запустите [проверки](docs/testing.md) и повторите измерения.
-4. В PR укажите версию Windows, частоту, квант, маршруты, режим окон, результаты, отклонения и известные пробелы. Удалите пути, личные имена, дампы, профили и аудиоданные.
+1. Build the baseline and record the measurement scenario.
+2. When changing graph ownership, ABI, budgets or licensing, include the technical rationale, alternatives and criteria for revisiting the decision. Changing constraints requires separate approval.
+3. Test the specific risk, update the guide and changelog, run the [checks](docs/testing.md) and repeat measurements.
+4. Report Windows version, sample rate, quantum, routes, window mode, results, deviations and known gaps in the PR. Remove paths, personal names, dumps, profiles and audio.
 
-Условия вклада определены в [LICENSE](LICENSE). Код движка и независимых инструментов использует MIT. Исходники интерфейса в `src/slint.rs` и `src/ui/` и объединённое приложение Slint используют [GPL-3.0-only](LICENSE-GPL-3.0.txt). Для заимствований укажите версию, лицензию и источник. [Условия распространения](docs/licensing.md) проверяются до первого выпуска.
+[LICENSE](LICENSE) defines contribution terms. The engine and independent tools use MIT. UI sources in `src/slint.rs` and `src/ui/` and the combined Slint application use [GPL-3.0-only](LICENSE-GPL-3.0.txt). For borrowed work identify version, license and source. Check the [distribution terms](docs/licensing.md) before the first release.

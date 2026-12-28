@@ -1,3 +1,5 @@
+**English** | [Русский](README.ru.md)
+
 # RustMixer
 
 **RustMixer is in early development.** RustMixer is a standalone, open-source audio mixer for Windows. Its Rust engine runs independently of the native Slint interface. The project aims to give you separate mixes for headphones, streams and recordings from microphones, apps and playback devices.
@@ -73,7 +75,7 @@ GitHub Actions runs automated checks on standard hosted runners. We measure Rust
 
 ## Project resources
 
-Most engineering documents are currently in Russian.
+We use English for development, documentation and public discussions. We maintain both README versions together.
 
 - [Project goal](docs/goal.md), [roadmap](docs/plan.md) and [issue index](docs/backlog.md)
 - [Architecture](docs/architecture.md), [Slint decision](docs/adr/0001-slint.md) and [control API](docs/api.md)

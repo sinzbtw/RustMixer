@@ -1,10 +1,10 @@
-# Проверка воспроизводимости
+# Reproducibility checks
 
-## При каждом изменении
+## On every change
 
-Перед PR проверьте [инструкции для участников](../CONTRIBUTING.md), [кодекс поведения](../CODE_OF_CONDUCT.md) и [правила сообщения об уязвимостях](../SECURITY.md).
+Before opening a PR, read the [contributor instructions](../CONTRIBUTING.md), [code of conduct](../CODE_OF_CONDUCT.md) and [vulnerability reporting policy](../SECURITY.md).
 
-Windows x64, MSVC, Windows SDK, stable Rust с rustfmt и Clippy, PowerShell 7. Сборка с зафиксированным Cargo.lock. Для release-проверки лаборатории нужны обе функции UI через --all-features. На локальном ПК команды выполняются в корне проекта.
+Windows x64, MSVC, Windows SDK, stable Rust with rustfmt and Clippy, PowerShell 7. Build with the locked Cargo.lock. Release checks for the lab require both UI features via --all-features. Run local commands from the project root.
 
 ```powershell
 cargo fmt --all --check
@@ -15,28 +15,28 @@ cargo build --locked --all-features --release
 ./target/release/devices.exe
 ```
 
-У CI без звукового сервиса пропустить только аппаратные сценарии с явным статусом. Ноль устройств вернуть как пустое перечисление. Повторить smoke в обычном сеансе с доступной аудиослужбой. Проверить команды в [руководстве](../README.md) и [матрицу UI](ui.md). Для проверки скриптов на русской локали сравнить пересчёт engine-v1-sync.csv с [результатами движка](engine.md). Граф протестирован в численном режиме, значения блоков относятся только к unit и benchmark.
+On CI without audio service skip hardware scenarios only, explicitly marking their status. Zero devices should produce an empty list. Repeat the smoke test in a normal session with audio service available. Check commands in the [guide](../README.md) and the [UI matrix](ui.md). On a Russian locale compare recomputed engine-v1-sync.csv with [engine results](engine.md). The graph test was numerical. Its block values apply to unit and benchmark workloads only.
 
-## Ресурсы
+## Resources
 
-Выполнить `python tools/test_resource_report.py` для проверки расчёта по искусственным показаниям счётчиков. Это программная часть CI. Реальные серии собираются локально через [протокол RustMixer](performance.md#автоматический-отчёт-по-процессам).
+Run `python tools/test_resource_report.py` to test calculations against synthetic counter readings in CI. Gather real runs locally using the [RustMixer protocol](performance.md#automated-process-report).
 
-## Локальная служба WASAPI
+## Local WASAPI service
 
-Выберите два разрешённых render ID по [протоколу движка](engine.md#память-и-длительный-прогон). Для повторения обоих аппаратных сценариев используйте `cargo test --release --locked --test rt_memory -- --ignored --nocapture --test-threads=1`. Оба работают в режиме анализа. В сценарии восстановления инъекция ошибки происходит в тестовом процессе после Start. Рабочие устройства не переключаются.
+Choose two authorized render IDs following the [engine protocol](engine.md#memory-and-endurance). Run `cargo test --release --locked --test rt_memory -- --ignored --nocapture --test-threads=1` for both hardware scenarios. Both analyze the streams. Recovery injects an error in the test process after Start. Live devices remain selected as before.
 
-## Требования к следующим уровням
+## Requirements for subsequent levels
 
-| Объект | Метод | Условие успеха |
+| Component | Method | Pass criterion |
 |---|---|---|
-| Граф | Генерировать DAG с перестановками, сравнивать с эталоном f64. Отдельно пустые, очень большие, циклические, дублированные, неверные ребра и повреждённые параметры | Стабильный порядок, верное суммирование, отказ до применения, старая схема работает |
-| RT | В тестовой сборке считать alloc/dealloc на потоке, трассировать ожидания, блокировать чтение клиентов | Ноль RT-аллокаций и блокировок после прогрева |
-| DSP | Импульс, ступень, полоса, шум с фиксированным seed только локально. АЧХ, THD+N, clip, peak, RMS, примеры смены параметров | Ошибка в допуске конкретного блока, конечные значения, согласованная задержка |
-| Конфигурация | Тестировать каждую версию схемы, циклические ссылки, битые файлы, падение посреди записи и короткий диск | Last known good доступен, нет исполнения импортированных команд |
-| IPC | Fuzz длины, enum, глубины, NaN, версии, пересечения транзакций и порядка ответов | Нет паник, утечек, роста памяти, чужих подключений или частичных изменений |
-| Audio I/O | Windows 10 22H2 и Windows 11, встроенное аудио, USB mic + интерфейс с собственными часами, Bluetooth A2DP/HFP и ASIO. Удаление, сон, hibernate и смена формата | Устойчивы незатронутые пути, счётчики и роли корректны |
-| Совместимость | Одновременно Discord, OBS, браузер, игра, DAW. Добавить и перезапустить приложение, проверить правила по процессам и защищённый контент | Нет двойного мониторинга и перезаписи пользовательских defaults |
-| Драйвер | Изолированный WDK/HLK, Verifier, IOCTL fuzz, power и PnP, обновления и очистка | Проверка нагрузки и жизненного цикла из [исследования](driver.md) |
-| Непрерывная работа | 1, 24 и 72 ч, отключение UI, перегрузка, заполнение диска и кольца, утечки handles/GDI/COM | Приложить журнал xrun, графики памяти, latency и восстановление по каждому отказу |
+| Graph | Generate permuted DAGs and compare with an f64 reference. Include empty, huge, cyclic, duplicate and invalid edges and damaged parameters | Stable order, correct summation, reject before application and retain the old plan |
+| RT | Count per-thread alloc/dealloc in a test build, trace waits and block client reads | Zero RT allocations or blocking after warmup |
+| DSP | Local test only with impulse, step, band and fixed-seed noise. Frequency response, THD+N, clip, peak, RMS and parameter changes | Within each block's tolerance, finite values and consistent latency |
+| Configuration | Test each schema version, circular references, corrupt files, crashes during writes and low disk space | Last known good state available, imported commands never run |
+| IPC | Fuzz lengths, enums, nesting, NaN, versions, transaction overlap and reply order | No panics, leaks, memory growth, unauthorized connections or partial changes |
+| Audio I/O | Windows 10 22H2 and 11, onboard audio, USB mic plus independently clocked interface, Bluetooth A2DP/HFP and ASIO. Removal, sleep, hibernation and format changes | Unaffected paths remain stable with correct counters and roles |
+| Compatibility | Discord, OBS, browser, game and DAW simultaneously. Add and restart an app, check per-process rules and protected content | No duplicate monitoring or changes to user defaults |
+| Driver | Isolated WDK/HLK, Verifier, IOCTL fuzzing, power and PnP, upgrades and cleanup | Pass the [load and lifecycle checks](driver.md) |
+| Continuous operation | 1, 24 and 72 h, UI disconnect, overload, full disk and ring, handle/GDI/COM leaks | Attach xrun logs, memory graphs, latency and recovery for every failure |
 
-Сценарии для будущих компонентов служат критериями задачи. В отчёт о выполнении включать только реально пройденные строки. Для регрессий указывать вариант и дату сборки, механизм воспроизведения, ожидание и фактическую метрику.
+Future scenarios serve as acceptance criteria. Report only tests actually passed. For regressions include build variant and date, reproduction procedure, expectation and observed value.

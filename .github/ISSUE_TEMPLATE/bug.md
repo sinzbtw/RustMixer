@@ -1,22 +1,22 @@
 ---
-name: Ошибка
-about: Воспроизводимое отклонение на Windows
+name: Bug report
+about: Report a reproducible problem on Windows
 title: "[Bug] "
 labels: bug
 ---
 
-Для уязвимости используйте [закрытый отчёт](https://github.com/sinzbtw/RustMixer/security/advisories/new). Перед отправкой удалите пути, имена и ID устройств, учётные данные, аудиозаписи и дампы.
+For a security vulnerability, use a [private report](https://github.com/sinzbtw/RustMixer/security/advisories/new). Remove paths, device names and IDs, credentials, audio recordings and dumps before posting.
 
-## Среда
+## Environment
 
-Версия сборки и Windows, режим UI, категории устройств, API, частота, формат и период.
+Build and Windows versions, UI mode, device categories, API, sample rate, format and period.
 
-## Воспроизведение
+## Steps to reproduce
 
-1. Активные маршруты и эффекты
-2. Действия
-3. Ожидание и результат
+1. Active routes and effects
+2. Actions
+3. Expected and actual results
 
-## Последствия
+## Impact
 
-Счётчики, воспроизводимость и восстановление.
+Include counters, reproducibility and recovery steps.

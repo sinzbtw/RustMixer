@@ -1,66 +1,66 @@
-# Производительность RustMixer
+# RustMixer performance
 
-## Протокол приёмки
+## Acceptance protocol
 
-RustMixer отвечает за весь звуковой тракт, включая фоновые модули, граф, Slint, сервисы, процессы расширений и добавочные затраты Windows Audio и собственного драйвера. Фиксировать PID, версию ОС и драйверов, SHA сборки, частоту, квант, канал, активные маршруты, параметры DSP и дисплея. Измерять добавочную стоимость системных компонентов относительно простоя стенда. Неизвестная часть остаётся открытой.
+Include the entire signal path, background modules, graph, Slint, services, extension hosts and incremental Windows Audio and RustMixer driver costs. Record PIDs, OS and driver versions, build SHA, sample rate, quantum, channels, active routes, DSP and display configuration. Measure incremental system costs relative to bench idle. Leave unknown costs open.
 
-**Базовая нагрузка.** Release x64, Windows 11, 48 кГц, f32, стерео, два активных источника с суммарным gain 1, две активные посылки на общую стереошину и один выход. Отдельные серии без окна, в трее, с видимыми индикаторами и со вторым окном. Каждый вход должен дать ненулевой пик и непрерывный рост счётчика. Повторить с DSP и собственной парой виртуальных портов. Текущие раздельные проверки capture, анализа и цифровой тишины подтверждают отдельные участки. Для сквозной серии требуется разрешённый изолированный стенд. CI-прогоны без физического тракта не закрывают аппаратную приёмку.
+**Baseline workload.** Release x64, Windows 11, 48 kHz, f32 stereo, two active sources with combined gain 1, two active sends to a shared stereo bus and one output. Run separate series headless, in the tray, with visible meters and with a second window. Each input must show a nonzero peak and continuously rising counts. Repeat with DSP and our virtual endpoint pair. Separate capture, analysis and digital silence tests cover individual segments. End-to-end trials require an authorized isolated rig. CI without a physical route cannot close hardware acceptance.
 
-30 с прогрева и минимум 3 × 300 с на режим. В каждом прогоне фиксировать среднее, p50, p95, p99 и максимум, указывать длительность и число выборок. Нагрузка CPU в процентах всей системы. Суммировать процессы за один интервал до расчёта статистик. GPU считать по времени занятости каждого движка с учётом всех PID. Память измерять в байтах и отдельно показывать МиБ и десятичные МБ. После прогрева проверять каждый прогон по отдельности.
+Warm up for 30 s and run at least 3 × 300 s per mode. Record mean, p50, p95, p99, maximum, duration and sample count per run. Report CPU as a percentage of system capacity. Sum process counters within each interval before calculating statistics. For GPU measure busy time of each engine across all PIDs. Record memory in bytes, MiB and decimal MB separately. Check every run independently after warmup.
 
-| Ресурс | Порог приёмки | Проверка |
+| Resource | Acceptance threshold | Verification |
 |---|---|---|
-| CPU | Среднее ≤1% в фоне и ≤3,3% с открытым микшером | Включить стоимость аудио, UI, хостов и драйвера, показать пики и DPC/ISR |
-| RAM | Суммарный WS и суммарный Private WS по отдельности ≤16 000 000 байт в фоне и при открытом окне | Приложить сумму WS с оценкой общих страниц и Private Bytes. Превышение, включая 30–50 МБ с UI, требует разбора и оптимизации |
-| GPU | В фоне среднее ≤0,1%, 0 Present скрытых окон. Видимый микшер ≤1% в среднем | ETW по PID, p99 времени кадра ≤2 интервалов дисплея и p99 отклика управления ≤50 мс |
-| Диск и сеть | 0 байт фонового дискового ввода-вывода после прогрева, 0 сетевых пакетов при выключенной сети | ETW FileIO, DiskIO, TCP/IP. Запись и передача по явной команде идут отдельными сериями |
-| RT | p99 времени обработки ≤50% периода, максимум строго меньше периода | Один период T = 1000 × frames / Hz мс. Для 128/48000 p99 ≤1,333… мс. 0 обращений к куче, ожиданий блокировок и файловых операций в обработке |
-| Сквозная задержка | p99 электрического RTT ≤10 мс при 48 кГц и 128 кадрах. Добавка RustMixer к прямому тракту p99 ≤T при каждом формате | 100 импульсов в явно обозначенном тесте на изолированном стенде. Тот же интерфейс, формат и буфер при прямой петле. Публиковать обе серии p50/p95/p99/max, jitter и разность p99. При 480 кадрах добавка ≤10 мс |
-| Стабильность | 0 xrun, underrun, overrun, таймаутов, разрывов после старта и нарушений дедлайна, 0 зависаний и падений за 1, 24 и 72 ч | Рост кадров на каждом активном порту, счётчики по направлениям, циклы перезапуска окон, проверка роста дескрипторов и памяти. Отказы и восстановление измерять отдельно |
-| Масштабирование | 2, 8, 32, 128 полос × 2 активные шины при 128/48k. Для каждого размера p99 ≤T/2, max <T и 0 потерь | Дополнительно 8×8, 32×8, 128×8, sparse и dense, DSP bypass и active. Зафиксировать CPU, память и число активных рёбер. Отдельно измерить максимум устойчивой нагрузки без фиксированного лимита полос |
+| CPU | Mean ≤1% background and ≤3.3% with the mixer visible | Include audio, UI, hosts and driver, show spikes and DPC/ISR |
+| RAM | Total WS and total Private WS each ≤16,000,000 bytes in both modes | Include summed WS with a shared-page estimate and Private Bytes. Investigate and optimize any excess including 30–50 MB with the UI |
+| GPU | Background mean ≤0.1%, zero Presents from hidden windows. Visible mixer mean ≤1% | ETW by PID, p99 frame time ≤2 display intervals and p99 control response ≤50 ms |
+| Disk and network | Zero background disk I/O bytes after warmup and zero packets with networking off | ETW FileIO, DiskIO and TCP/IP. Measure requested recording and transmission separately |
+| RT | p99 processing ≤50% of period, maximum strictly below one period | T = 1000 × frames / Hz ms. At 128/48000 require p99 ≤1.333… ms. Zero heap operations, lock waits and file operations in processing |
+| Round trip | Electrical RTT p99 ≤10 ms at 48 kHz and 128 frames. Added RustMixer p99 vs direct path ≤T for each format | 100 impulses in a designated test on an isolated bench. Use the same interface, format and buffer in a direct loop. Publish both series with p50/p95/p99/max, jitter and p99 difference. At 480 frames added time ≤10 ms |
+| Stability | Zero xruns, underruns, overruns, timeouts, post-start gaps, deadline violations, hangs or crashes over 1, 24 and 72 h | Frame progress on every active port, per-direction counters, window restart cycles and handle/memory growth checks. Measure faults and recovery separately |
+| Scaling | 2/8/32/128 strips × 2 active buses at 128/48k. Each must meet p99 ≤T/2, max <T and zero losses | Also 8×8, 32×8, 128×8, sparse/dense and DSP bypass/active. Record CPU, memory and active edge count. Find maximum sustainable load independently without a fixed strip limit |
 
-**Регрессии.** Первую полную серию RustMixer для каждого профиля хранить с SHA и конфигурацией. После изменений повторять A/B на том же оборудовании с предыдущей принятой версией, чередуя порядок. Рост медианы более чем на 5% сверх шума требует расследования. Новый xrun, нарушение порога или необъяснённое ухудшение блокирует приёмку. Запрещено скрывать его ростом буфера, отключением маршрутов или ухудшением качества. На hosted CI проверять детерминированные инварианты, полные замеры проводить локально.
+**Regressions.** Save the first full RustMixer series per profile with SHA and configuration. After changes rerun A/B against the preceding accepted build on the same machine, alternating order. A median increase over 5% beyond noise requires investigation. A new xrun, exceeded limit or unexplained regression blocks acceptance. Do not hide regressions by increasing buffers, disabling routes or degrading quality. Check deterministic invariants on hosted CI and run full measurements locally.
 
-## Автоматический отчёт по процессам
+## Automated process report
 
-`python tools/resource_report.py window docs/results/stage1-slint-remote.csv` рассчитывает средние с весом по длительности интервала. Перцентили получаются по ближайшему рангу. Для режима без окна укажите `background`. Аргумент `--check` включает контроль ресурсов выбранных процессов. Пример запуска на трёх локальных сериях для видимого микшера:
+`python tools/resource_report.py window docs/results/stage1-slint-remote.csv` computes means weighted by interval duration and nearest-rank percentiles. Use `background` without a window. The `--check` flag enforces the selected processes' resource budgets. For three local runs of the visible mixer use:
 
 ```powershell
 python tools/resource_report.py --check window measurements/window-01.csv measurements/window-02.csv measurements/window-03.csv
 ```
 
-Код 0 означает прохождение выбранных проверок, 1 — превышение CPU или памяти, нехватку повторов, длительности или точек. Код 2 означает некорректные данные. Для каждого прогона нужны минимум 300 с и 100 выборок. При ошибке суммы, отрицательных и нечисловых значениях, смене состава процессов и неполном интервале отчёт отклоняется. Счётчики ввода-вывода процесса объединяют диск и IPC. ETW, системные расходы и аппаратное подтверждение остаются обязательными.
+Exit code 0 means the selected checks passed. Code 1 indicates excess CPU or memory, insufficient repeats, duration or samples. Code 2 indicates invalid data. Each run needs ≥300 s and ≥100 samples. Reject inconsistent totals, negative or nonnumeric values, a changed process set and incomplete intervals. Process I/O counters combine disk and IPC. ETW, system overhead and hardware verification remain mandatory.
 
-## Имеющиеся данные
+## Available data
 
-На Windows 11 x64 проверялись отдельные компоненты. [Движок и окно](engine.md) показали суммарно 0,19% CPU, 34,49 МиБ WS, 5,78 МиБ Private WS и 7,12 МиБ Private Bytes за 60 с. По WS эта серия превышает бюджет. Для полного протокола нужны все процессы, учёт системных расходов, GPU, диск, сеть, физический RTT и требуемые повторы. [Статус задачи](issues/00.01.md). Данные в [results](results/) содержат обезличенные выборки. При разборе CSV учитывать десятичную запятую.
+Windows 11 x64 component checks measured [engine and window](engine.md) totals of 0.19% CPU, 34.49 MiB WS, 5.78 MiB Private WS and 7.12 MiB Private Bytes over 60 s. WS exceeds budget. The full protocol needs all processes, system overhead, GPU, disk, network, physical RTT and the required repeats. [Task status](issues/00.01.md). The [results](results/) contain anonymized samples. Handle decimal commas in CSVs.
 
-### Период событий WASAPI на реальном выходе
+### WASAPI event interval on a real output
 
-Запуск `./target/release/periods.exe 60` в shared event loopback на текущем устройстве вывода eConsole. Поток работал отдельно от UI. Размер выделенного буфера 1056 кадров. Частота 48 кГц, за 60 с получено 6000 пакетов и 2 880 000 кадров, средняя длина пакета 480 кадров. Ни один пакет не имел флага SILENT. Разрывов после первого пакета 0, ошибок временных меток 0, ожиданий по 100 мс 0. Клиент освободил каждый полученный пакет без чтения данных по указателю PCM.
+Ran `./target/release/periods.exe 60` in shared event loopback on the current eConsole output. The stream ran independently of the UI. Buffer allocation was 1,056 frames at 48 kHz. Over 60 s, 6,000 packets carried 2,880,000 frames, averaging 480 frames per packet. No SILENT flags, gaps after the first packet, timestamp errors or 100 ms waits. The client released every packet without reading through the PCM pointer.
 
-На 5802 интервалах между пробуждениями, доставившими хотя бы один пакет, медиана 10,071 мс, p95 10,729 мс, p99 19,976 мс, максимум 20,803 мс. В короткой серии 10 с получено 999 пакетов, 943 интервала, p95 19,233 мс и максимум 20,696 мс. Измерительная программа работала без повышения приоритета. При каждом событии очередь надо опустошать до отсутствия пакетов. Это статистика планирования потока чтения, которая не даёт ни физической задержки АЦП → ЦАП, ни гарантий для RT. Два независимых clock domain предстоит проверить отдельно.
+Across 5,802 wake intervals delivering at least one packet, median 10.071 ms, p95 10.729 ms, p99 19.976 ms and maximum 20.803 ms. A short 10 s series produced 999 packets, 943 intervals, p95 19.233 ms and maximum 20.696 ms. The measuring tool ran at normal priority. Drain the queue fully on every event. These figures describe reader scheduling. Physical ADC → DAC latency, RT guarantees and two independent clock domains require separate checks.
 
-### Стоимость экспериментального графа
+### Experimental graph cost
 
-Release, 128 кадров, две шины, 500 прогревочных и 10 000 измеренных блоков, QPC через Instant, входы с постоянными значениями, без воспроизведения. Время включает проверку размера, копирование, очистку шин и суммирование. Максимальное время — максимум наблюдавшегося вызова.
+Release, 128 frames, two buses, 500 warmup and 10,000 measured blocks, QPC via Instant. Constant numerical inputs in an offline test with no playback. Timing includes size validation, copying, bus clearing and summation. Maximum is the longest observed call.
 
-| Входы | Активные связи | Среднее, мкс | p95 | p99 | Макс. |
+| Inputs | Active connections | Mean, µs | p95 | p99 | Max |
 |---:|---:|---:|---:|---:|---:|
-| 2 | 4 | 0,134 | 0,2 | 0,2 | 8,6 |
-| 8 | 16 | 0,427 | 0,6 | 0,7 | 110,2 |
-| 32 | 64 | 1,540 | 2,3 | 2,5 | 22,9 |
-| 128 | 256 | 6,083 | 8,3 | 9,6 | 113,8 |
+| 2 | 4 | 0.134 | 0.2 | 0.2 | 8.6 |
+| 8 | 16 | 0.427 | 0.6 | 0.7 | 110.2 |
+| 32 | 64 | 1.540 | 2.3 | 2.5 | 22.9 |
+| 128 | 256 | 6.083 | 8.3 | 9.6 | 113.8 |
 
-У 40 000 вызовов длительность укладывалась в 128/48000 с. Это оценка стоимости ядра суммирования в цикле с горячим кэшем. Настоящее ожидание события WASAPI, прерывания, пересчёт частот и физический round trip будут измеряться на отдельном стенде. Имеющиеся [UI-замеры](ui.md) включают весь процесс измерителя с COM, без аудиодвижка. Получить по ним суммарную стоимость готового микшера пока нельзя.
+All 40,000 calls fit within 128/48000 s. This estimates the summing kernel in a hot-cache loop. Actual WASAPI waits, interrupts, rate conversion and physical round trip need a dedicated rig. The [UI results](ui.md) include the whole meter process with COM and no engine. Total cost for the complete mixer remains unknown.
 
-### Критерии графа на 48 кГц
+### Graph budgets at 48 kHz
 
-Локальная команда `./target/release/graph-cost.exe --check` возвращает 1, если хотя бы один сценарий пересёк лимит p99 или дедлайн. Формат 128 кадров, 48 кГц. Каждый профиль получает собственные 500 блоков прогрева и 10 000 вызовов. Один и тот же вход проходит через две связи в разреженном режиме и через все шины в плотном. Для каждого выхода проверяется ожидаемое значение. В CI запускать без ключа, чтобы проверять результат вычислений и отмечать тайминги общего runner отдельно.
+Run `./target/release/graph-cost.exe --check` locally. Exit 1 means at least one case exceeded the p99 limit or missed a deadline. At 128 frames and 48 kHz each case has 500 warmup blocks and 10,000 measured calls. Each input routes to two buses in sparse mode and all buses in dense mode. Verify the expected value on every output. Omit the flag on CI to check arithmetic while reporting shared runner timings separately.
 
-Локальная серия Release при работающем фоновом анализаторе. Значения в мкс. Количество полос соответствует входам mono. Порог p99 равен 1333,33 мкс, предельное время блока 2666,67 мкс.
+Local release run with a background analyzer active. Times in µs. Strips correspond to mono inputs. The p99 limit is 1,333.33 µs and the block deadline is 2,666.67 µs.
 
-| Входы × шины | Активные связи | p99 | Максимум |
+| Inputs × buses | Active edges | p99 | Maximum |
 |---|---:|---:|---:|
 | 2 × 2 | 4 | 0,3 | 182,4 |
 | 8 × 2 | 16 | 1,1 | 17,2 |
@@ -70,12 +70,12 @@ Release, 128 кадров, две шины, 500 прогревочных и 10 0
 | 32 × 8 | 64 / 256 | 3,5 / 17,0 | 42,7 / 290,9 |
 | 128 × 8 | 256 / 1024 | 17,8 / 67,4 | 169,9 / 484,7 |
 
-В 100 000 вызовах пропусков срока 0. На графе 128 × 2 один вызов занял 84,3% периода. Для оценки системной стабильности ещё требуются повторы, трассировка вытеснений, реальные входы и драйвер, стоимость DSP, полная память и длительные прогоны. Плотный граф выполняет больше связей, поэтому его более низкий максимум в этой серии требует повторной проверки.
+Across 100,000 calls there were zero missed deadlines. One call on the 128 × 2 graph took 84.3% of the period. System stability still needs repeat runs, preemption tracing, actual inputs and driver, DSP cost, total memory and endurance tests. The denser graph processed more sends, so repeat the series to check its lower observed maximum.
 
-## Как повторить
+## Reproduction
 
-1. Подготовить ПК. Записать ОС и UBR, модель CPU, логические ядра, RAM, GPU и драйвер, план питания, DPI, частоту дисплея, контрольную сумму сборки. Зафиксировать устройства, порты USB, версии драйверов, роли, clock master, период, каналы, формат, частоту, матрицу, gain и каждый включённый DSP. Сохранить схему и параметры до прогона. Снимать общий idle до запуска. Сборки выполнять вне интервала.
-2. Прогреть RustMixer, проверить активность входов и выходов. При подключённом клиенте выполнить `./tools/measure.ps1 -ProcessNames rustmixer-engine,slint-lab -Seconds 300 -Case live-window-01` и `./tools/summary.ps1 -File measurements/live-window-01.csv`. Для каждой серии указать все процессы. В отсутствие окна измерять один автономный движок и активные службы. Дополнить выборки ETW по методике выше.
-3. У UI с release в PowerShell запустить `./tools/ui.ps1 -Run first -Seconds 60`. Не менять окно во время каждого участка. Будут шесть запусков подряд, по два в каждом режиме. Локальные данные в measurements, итог восстановить через `./tools/summary.ps1 -File measurements/first-win32-lab-window.csv`. На каждый повтор новое имя. Скрипт требует интерактивного пользователя с доступом к CIM. Автоматический опрос раз в секунду плюс стоимость запроса. Проверять фактическое число выборок, console ticks и active_readings. Не сравнивать старые и новые таймеры в одном прогоне.
-4. Отдельно через WPR на короткой трассе записать CPU Usage (Precise), GPU Activity, Audio Glitches, DPC/ISR, Disk/File I/O и Networking. В WPA сверить PID, поток, стек, audio engine и драйвер. Выполнить контроль без ETW. Суммировать только идентифицированные расходы. Не приписывать весь audiodg одному процессу. Трассы могут включать пути и названия процессов, хранить локально.
-5. Таблица будущих прогонов — idle, 1→1, 5+3→5+3, 32/128 полос, active DSP, независимые USB-часы, два окна, tray, закрытый UI, loopback, кабель, recorder, network, игра, сон, 72 ч. Зафиксировать p50/p95/p99/max, дрейф, пропуски, пики памяти, тренд дескрипторов, RTT, инсталлятор и размер установленного дерева. Для профилей Cargo менять единственный параметр (opt-level 2/3/s, thin/fat LTO, codegen-units), сверять машинный код и размер, p99, запуск и xrun. По умолчанию пока release и удаление символов для сравнения размера.
+1. Record OS and UBR, CPU model and logical cores, RAM, GPU and driver, power plan, DPI, refresh rate and build checksum. Document devices, USB ports, drivers, roles, clock master, period, channels, format, rate, matrix, gain and every active DSP. Save the layout and parameters first. Measure total idle before launch. Build outside the measurement window.
+2. Warm up RustMixer and verify input/output activity. With the client attached run `./tools/measure.ps1 -ProcessNames rustmixer-engine,slint-lab -Seconds 300 -Case live-window-01` and `./tools/summary.ps1 -File measurements/live-window-01.csv`. Identify all processes per series. Without a window measure the standalone engine and active services. Supplement counters with ETW as above.
+3. For release UI run `./tools/ui.ps1 -Run first -Seconds 60` in PowerShell. Keep the window unchanged during each segment. The script runs six launches in sequence, two per mode. Data stays in measurements. Recalculate with `./tools/summary.ps1 -File measurements/first-win32-lab-window.csv`. Use unique names. The script needs an interactive user with CIM access. Polling takes one second plus query time. Check actual samples, console ticks and active_readings. Avoid mixing old and new timers within a run.
+4. Record a separate short WPR trace with CPU Usage (Precise), GPU Activity, Audio Glitches, DPC/ISR, Disk/File I/O and Networking. Inspect PID, thread, stack, audio engine and driver in WPA. Run a control without ETW. Sum only attributable costs. Avoid charging all audiodg to one process. Keep traces local because they can contain paths and process names.
+5. Planned runs cover idle, 1→1, 5+3→5+3, 32/128 strips, active DSP, independent USB clocks, two windows, tray, closed UI, loopback, cable, recorder, network, gaming, sleep and 72 h. Record p50/p95/p99/max, drift, drops, peak memory, handle trend, RTT, installer and installed tree size. Vary one Cargo profile parameter at a time (opt-level 2/3/s, thin/fat LTO, codegen-units). Check machine code and size, p99, startup and xruns. Current size comparisons use release with symbols stripped.

@@ -1,40 +1,40 @@
-# Лаборатория нативных интерфейсов
+# Native UI lab
 
-Архив исследования до утверждения Rust + Slint. Сравнение закрыто. См. [решение](adr/0001-slint.md) и [текущий протокол Slint](stage0.md).
+Archived research preceding approval of Rust + Slint. The comparison is closed. See the [decision](adr/0001-slint.md) and [current Slint protocol](stage0.md).
 
-Цель эксперимента — проверить цену фонового клиента и одинаковой работы с Core Audio. Во всех вариантах нужен независимый движок. Для текущего исследования взяты два разных по устройству кандидата. Сначала оценивали способы владения состоянием и стоимость перерисовок.
+The experiment measured the cost of a background client and identical Core Audio work. Every variant requires an independent engine. The lab included two structurally different candidates and began by examining state ownership and redraw costs.
 
-| Кандидат | Путь к микшеру, панелям и окнам | Клавиатура, DPI, интеграция | Цена сопровождения |
+| Candidate | Mixer, panels and windows | Keyboard, DPI, integration | Maintenance cost |
 |---|---|---|---|
-| [Slint](https://slint.dev/legal/license/) | Декларативная модель, условные панели и отдельный Window. Dock tree и transfer состояния разрабатываются отдельно | Типизированный Rust API, logical pixels, штатные контролы. Проверить focus при выносе на другой дисплей | GPLv3 для лаборатории. Есть альтернативные условия с атрибуцией. Контролировать объём компилятора, рендерера и шрифтов |
-| [egui](https://github.com/emilk/egui) | Immediate mode удобен для графа и отладки. На каждое обновление измерить повторную раскладку. Нужен native host и адаптер docking | Rust, Viewport, DPI и AccessKit требуют проверки на Windows | MIT/Apache-2.0. Кандидат для третьего сравнения при дорогом частичном обновлении |
-| [Iced](https://github.com/iced-rs/iced) | update/view, подписки, отдельные окна, pane_grid близок к рабочим пространствам | Rust. Проверить клавиатуру, перенос панелей, размер tiny-skia и wgpu | MIT. Оценивать два renderer-профиля отдельно при проблемах с docking |
-| [Win32 и Direct2D](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-overview) | Прямой контроль HWND, региона invalidation и жизненного цикла GPU. Сначала GDI как базовая цена Win32 | Rust FFI. Нужны WM_DPICHANGED, UI Automation, фокус и тесты потери устройства | Системные DLL, собственная реализация взаимодействия и доступности. В прототипе GDI, Direct2D ещё предстоит замерить |
-| [Qt 6](https://www.qt.io/development/open-source-lgpl-obligations) | QDockWidget и floating дают редактору готовые операции | Qt Widgets, high DPI, keyboard, мост Rust/C++ | LGPLv3 для подходящих модулей, проверить условия замены DLL, notices и исходники модификаций. Учитывать размер поставки C++ и разные лицензии модулей |
-| [WinUI 3](https://github.com/microsoft/microsoft-ui-xaml) | Нативные XAML-контролы, дополнительные AppWindow, собственный docking | WinRT, отдельная интеграция с Rust и контракт активации | UI MIT, отдельно проверить условия Windows App SDK, загрузку runtime и стоимость нескольких окон |
+| [Slint](https://slint.dev/legal/license/) | Declarative model, conditional panels and separate Window. Dock tree and state transfer need custom work | Typed Rust API, logical pixels, standard controls. Check focus when moving to another display | GPLv3 for the lab. Alternative attribution terms exist. Track compiler, renderer and font footprint |
+| [egui](https://github.com/emilk/egui) | Immediate mode suits graphs and debugging. Measure relayout per update. Needs a native host and docking adapter | Test Rust, Viewport, DPI and AccessKit on Windows | MIT/Apache-2.0. Candidate for a third trial if partial updates proved expensive |
+| [Iced](https://github.com/iced-rs/iced) | update/view, subscriptions, multiple windows and pane_grid fit workspaces | Rust. Check keyboard, panel movement, tiny-skia and wgpu sizes | MIT. Measure two renderer profiles separately if docking is problematic |
+| [Win32 and Direct2D](https://learn.microsoft.com/en-us/windows/win32/direct2d/direct2d-overview) | Control HWND, invalidation region and GPU lifecycle directly. Use GDI for a Win32 baseline first | Rust FFI. Requires WM_DPICHANGED, UI Automation, focus and device loss tests | System DLLs. Implement interaction and accessibility ourselves. GDI prototype built, Direct2D unmeasured |
+| [Qt 6](https://www.qt.io/development/open-source-lgpl-obligations) | QDockWidget and floating windows provide editor operations | Qt Widgets, high DPI, keyboard and a Rust/C++ bridge | LGPLv3 for eligible modules. Check DLL replacement, notices and modified sources. Account for C++ size and individual module licenses |
+| [WinUI 3](https://github.com/microsoft/microsoft-ui-xaml) | Native XAML controls, additional AppWindows, custom docking | WinRT, separate Rust integration and activation contract | MIT UI. Check Windows App SDK conditions, runtime loading and multiple-window costs separately |
 
-GDI выбран для оценки минимальной комплектации Windows, Slint — для проверки декларативного подхода с программным рендерингом без обязательного GPU. Оба работают поверх одной модели. Для текущей лаборатории важны нижняя граница памяти и цена обычных контролов. Сравнение закрыто решением пользователя. Основной UI — Rust + Slint.
+GDI provided a minimal Windows setup. Slint tested declarative software rendering without a mandatory GPU. Both shared a model. The lab sought a memory floor and the cost of ordinary controls. The owner closed the comparison and selected Rust + Slint.
 
-## Парные release-прогоны
+## Paired release runs
 
-Машина описана в [протоколе](performance.md). Один процесс на вариант, 22 активных endpoint, одинаковый запрос 30 мс и порог −12 dB, главное окно около 940×700, дополнительное окно сводки, светлая и тёмная тема, разделитель, перестановка и трей. Опрос IAudioMeterInformation выдаёт реальные значения с ограничением шкалы снизу −60 dB. N/A означает отказ запроса. При скрытии запросы к метрам прекращаются, таймер восстановления продолжает работать. Использованы release, strip=symbols, без ручной настройки LTO и opt-level.
+See the [protocol](performance.md) for hardware. One process per variant, 22 active endpoints, 30 ms requested interval and −12 dB threshold. Main window about 940×700, summary window, light/dark themes, divider, swapping and tray. IAudioMeterInformation returns real readings with a −60 dB floor. N/A marks a failed query. Hiding stops meter queries but leaves the restore timer running. Release, strip=symbols, no manual LTO or opt-level tuning.
 
-Первая серия с запросом 33 мс, 15 секунд каждого замера. На основных окнах при 0 показаний выше пола p95 интервала составил 54,066 мс для Win32 и 33,703 мс для Slint. Разница в числе опросов существенна. Во второй серии оба таймера настроены на 30 мс. Прогрев 2 с, окно измерения 20 с, от старта до выхода 26 с. Интервалы опросов включают начало и конец запуска. Время ready измеряет внутренний маркер готовности, первый показ DWM нужно проверить отдельно.
+First series at requested 33 ms, 15 s per run. With zero readings above the floor in the main windows, p95 intervals were 54.066 ms for Win32 and 33.703 ms for Slint. Poll counts differed substantially. In the second series both timers requested 30 ms. Warmup 2 s, measurement 20 s, start to exit 26 s. Intervals include startup and shutdown. Ready is an internal marker. Verify first DWM presentation separately.
 
-| Сценарий | CPU сред./p95, % | WS / Private WS / Private Bytes сред., МиБ | ready, мс | опросы | p95, мс | показания > −60 |
+| Scenario | Mean/p95 CPU, % | Mean WS / Private WS / Private Bytes, MiB | Ready, ms | Polls | p95, ms | Readings > −60 |
 |---|---|---|---:|---:|---:|---:|
-| GDI, основное | 0,53 / 1,50 | 14,59 / 1,93 / 2,55 | 45 | 828 | 36,506 | 941 |
-| Slint, основное | 0,23 / 0,47 | 24,77 / 6,11 / 6,86 | 59 | 857 | 30,644 | 857 |
-| GDI, инспектор | 0,43 / 1,24 | 14,49 / 1,81 / 2,43 | 58 | 829 | 35,974 | 829 |
-| Slint, инспектор | 0,21 / 0,57 | 25,03 / 6,37 / 7,12 | 129 | 855 | 30,699 | 1315 |
-| GDI, трей | 0,01 / 0,09 | 15,59 / 1,80 / 2,47 | 55 | 0 | — | — |
-| Slint, трей | 0,01 / 0,10 | 25,67 / 5,99 / 6,76 | 75 | 1 до скрытия | — | — |
+| GDI, main | 0.53 / 1.50 | 14.59 / 1.93 / 2.55 | 45 | 828 | 36.506 | 941 |
+| Slint, main | 0.23 / 0.47 | 24.77 / 6.11 / 6.86 | 59 | 857 | 30.644 | 857 |
+| GDI, inspector | 0.43 / 1.24 | 14.49 / 1.81 / 2.43 | 58 | 829 | 35.974 | 829 |
+| Slint, inspector | 0.21 / 0.57 | 25.03 / 6.37 / 7.12 | 129 | 855 | 30.699 | 1315 |
+| GDI, tray | 0.01 / 0.09 | 15.59 / 1.80 / 2.47 | 55 | 0 | — | — |
+| Slint, tray | 0.01 / 0.10 | 25.67 / 5.99 / 6.76 | 75 | 1 before hiding | — | — |
 
-GDI EXE 184 320 байт, Slint EXE 13 566 976 байт. В release-дереве normal для Windows x64 по cargo tree 16 и 226 уникальных зависимостей без корня соответственно, включая транзитивные. Полный Cargo.lock включает другие цели. Средние WS, приватную часть WS и Private Bytes смотреть раздельно. Средний CPU для одинакового числа устройств зависит от реальной активности, числа изменившихся строк и реализации перерисовки. GDI пересоздаёт back buffer на каждое изменение, Slint получает изменение конкретной строки. В первом приближении GDI экономнее по памяти, у Slint меньше p95 интервала опроса. Приведённые 14–15 точек на вариант дают предварительный диапазон. Внешний источник сигнала мог меняться между прогонами. Нужен фиксированный источник, рандомизация порядка и повтор.
+The GDI EXE measured 184,320 bytes and Slint 13,566,976 bytes. In the Windows x64 release normal tree cargo tree reported 16 and 226 unique dependencies respectively excluding the root, including transitive dependencies. The complete lockfile covers additional targets. Read mean WS, Private WS and Private Bytes separately. With the same device count CPU depends on activity, changed rows and repaint behavior. GDI recreates the back buffer on each change. Slint receives individual row updates. Initial data favors GDI memory and Slint polling p95. The 14–15 samples per variant give a preliminary range. External activity could change between trials. A fixed source, randomized order and repetition are needed for stronger inference.
 
-## Журнал проверок и открытые вопросы
+## Verification log and remaining questions
 
-- Обе программы запускались на физическом ПК. Факт получения значений с устройств и срабатывание таймера подтверждены в release. Проверены три сценария запуска и автоматический выход каждого процесса, успешный ответ оболочки при добавлении иконки. Время опроса и время фактического представления кадра различаются.
-- Протокол ручной проверки для обоих вариантов. Изменить порог одного входа, проверить реакцию сводки на переход через текущий уровень и отсутствие изменений системной громкости. Поменять стороны и прокрутить до последнего устройства. Перетащить разделитель, сменить тему, изменить размер главного окна. Открыть Inspect, переместить на второй монитор, закрыть и открыть снова. Нажать Tray и левую кнопку на значке. Проверить выход при открытом инспекторе и отказе оболочки. Снять видео и ETW в локальной лаборатории по согласию владельца данных.
-- Ручные действия, доступность и DPI 100/150/200%, несколько мониторов, контраст, точное время кадра, GPU, восстановление после перезапуска Explorer и длительный hotplug требуют проверки. GDI использует собственный hit testing и системный шрифт, нет полного клавиатурного пути. Slint использует штатные кнопки и Slider. Панели меняются местами одной командой, размер регулируется перетаскиванием. Инспектор — сводка счётчиков. Полноценные вкладки, docking и перенос произвольного модуля входят в этап 4.
-- [ADR 0001](adr/0001-slint.md) закрепляет принятый стек. Результаты выше — история до решения. Продолжение нагрузочных испытаний относится только к Slint.
+- Both programs ran on a physical PC. Release builds received endpoint values and timer events. Tested three scenarios, automatic exit of each process and a successful shell response to icon registration. Poll time and actual frame presentation time differ.
+- Manual protocol for both variants. Change one input threshold. Check that the summary responds as it crosses the current level and system volume stays intact. Swap sides and scroll to the final device. Drag the divider, change theme and resize the main window. Open Inspect, move it to another display, close and reopen. Press Tray and left-click the icon. Test exit with Inspector open and on shell failure. Capture video and ETW locally only with the data owner's consent.
+- Manual actions, accessibility, DPI 100/150/200%, multiple monitors, contrast, precise frame times, GPU, Explorer restart and long hotplug tests remain open. GDI uses custom hit testing and the system font without a complete keyboard path. Slint uses standard buttons and Slider. Swap panels with one command and resize them by dragging. Inspector summarizes counters. Full tabs, docking and movement of arbitrary modules belong to stage 4.
+- [ADR 0001](adr/0001-slint.md) records the approved stack. Results above predate that decision. Only Slint proceeds to load testing.

@@ -1,15 +1,15 @@
-Перед отправкой удалите личные данные и содержимое аудиопотоков. Для ещё не раскрытых уязвимостей откройте [закрытый отчёт](https://github.com/sinzbtw/RustMixer/security/advisories/new).
+Remove personal data and audio stream contents before submitting. For undisclosed vulnerabilities, file a [private report](https://github.com/sinzbtw/RustMixer/security/advisories/new).
 
-## Изменение
+## Change
 
-Связанная задача, область и видимое поведение.
+Linked issue, scope and observable behavior.
 
-## Проверка
+## Verification
 
-- [ ] Запущены форматирование, Clippy и тесты.
-- [ ] Описаны реальные сценарии, оборудование и ограничения.
-- [ ] Описано влияние на [бюджеты RustMixer](https://github.com/sinzbtw/RustMixer/blob/main/docs/performance.md), задержку и стабильность, либо указана причина, по которой измерения неприменимы.
-- [ ] Проверены RT-путь, безопасность зависимостей и совместимость конфигураций.
-- [ ] Обновлены документация и журнал изменений.
+- [ ] Ran formatting, Clippy and tests.
+- [ ] Described real scenarios, hardware and constraints.
+- [ ] Reported the impact on [RustMixer budgets](https://github.com/sinzbtw/RustMixer/blob/main/docs/performance.md), latency and stability, or explained why measurements do not apply.
+- [ ] Checked the RT path, dependency safety and configuration compatibility.
+- [ ] Updated documentation and the changelog.
 
-Укажите непроверенные пункты и способ отката.
+Identify any unverified items and explain how to roll back.

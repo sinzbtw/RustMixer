@@ -1,37 +1,37 @@
-# Порядок разработки и критерии приёмки
+# Development order and acceptance criteria
 
-На этапах 0–8 применяются [критерии RustMixer](performance.md). Аппаратные проверки выполняются на доступном стенде Windows. Каждый незавершённый тест сохраняет статус в [реестре](open.md) до получения протокола.
+Apply the [RustMixer criteria](performance.md) in stages 0–8. Run hardware checks on an available Windows rig. Keep every unfinished test in the [register](open.md) until evidence is available.
 
-[29 отдельных задач](backlog.md) включают проверки и метки. Нумерация следует §24. На каждом этапе нужны release-прогон, протокол изменений, сравнение с предыдущим результатом и обновление документации. Бюджет без затрат и локальная разработка обязательны для всех строк. Отдельная метка «эксперимент» сохраняется до прохождения критериев.
+Each of the [29 tasks](backlog.md) includes checks and labels. Numbering follows §24. Every stage needs a release-mode run, a record of changes, comparison with the previous result and documentation updates. Zero expenditure and local development apply throughout. Keep experiments labeled as such until the criteria pass.
 
-| Этап | Зависимость | Условие перехода |
+| Stage | Dependency | Exit criteria |
 |---|---|---|
-| 0. Доступные исследования завершены | Спецификация | Исследования и эксперименты сведены в [отчёт](stage0.md). Аппаратные и внешние условия вынесены в [открытые вопросы](open.md) |
-| 1. Фундамент | 0 и распоряжение владельца. В работе | Реальный микрофон + второй источник → наушники, работа отдельного процесса без окон, восстановление после invalidation, локальный IPC, час без пропусков и измеренный round trip |
-| 2. Системные устройства | Исследование параллельно с 1, [условия пакета](signing.md) | Подписанная пара работает в произвольном приложении без сторонней зависимости. Чистые установка, повтор, upgrade, reboot, rollback, удаление и неизменность чужих устройств. Временная работа user mode сохраняет задачу открытой |
-| 3. Маршруты | 1 и контракт порта | Общая матрица и граф, несколько форматов, независимые частоты, защита от петель. Смена плана без щелчка, 1 ч без дрейфа очереди, замер p99 |
-| 4. Рабочее место | 1, [Rust + Slint](adr/0001-slint.md), для матрицы — 3 | От пользовательского редактирования до сохранения, восстановления раскладки и аварийного выхода. Проверить механизмы §15–18, UIA, все темы, несколько экранов и трей при работающем независимом миксе |
-| 5. Обработка | 1 и буферы 3, редактор из 4 | DSP покрыт эталонами, измерены bypass, групповая задержка и динамика, проверены падение и зависание стороннего хоста |
-| 6. Автоматизация | 1, API и граф 3. Привязка виртуальных портов после 2 | Сценарий PTT и профиль при закрытых окнах, обработка сессий, ACL и fuzz API с ограничениями ресурсов |
-| 7. Расширения | 1 и шины 3. Расширения 4–6 по готовности | Проверены независимые дорожки, импорт, сеть с потерями, приватный отчёт. Выключенные модули освобождают ресурсы |
-| 8. Стабилизация | С 1, полная приёмка после 1–7, включая 2 | 72 ч, оборудование и приложения по §22, [приёмка производительности RustMixer](performance.md) на полном графе, воспроизводимая поставка с проверкой подписей и отката. Внешний релиз требует разрешения |
+| 0. Available research complete | Specification | [Report](stage0.md) consolidates the research and experiments. Hardware and external requirements are [tracked separately](open.md) |
+| 1. Foundation | Stage 0 and owner authorization. In progress | Real microphone plus a second source to headphones, separate headless process, invalidation recovery, local IPC, one hour without skips and measured round trip |
+| 2. System devices | Research alongside 1, [package gates](signing.md) | A signed pair works in any application without third-party dependencies. Clean install, repeat install, upgrade, reboot, rollback and uninstall preserve other devices. Interim user-mode work leaves this task open |
+| 3. Routing | Stage 1 and port contract | Common matrix and graph, multiple formats, independent rates and feedback protection. Click-free plan changes, one hour without queue drift and measured p99 |
+| 4. Workspace | Stage 1, [Rust + Slint](adr/0001-slint.md), stage 3 for the matrix | Edit, save and restore layouts and handle abnormal exit. Check §15–18 mechanisms, UIA, all themes, multiple screens and tray while the independent mix runs |
+| 5. Processing | Stage 1, buffers from 3, editor from 4 | DSP reference tests, measured bypass, group delay and dynamics. Test third-party host crashes and hangs |
+| 6. Automation | Stage 1, API and graph from 3. Virtual port binding after 2 | PTT and profile with windows closed, session handling, ACLs and API fuzzing with resource limits |
+| 7. Extensions | Stage 1 and buses from 3. Integrate 4–6 as ready | Verify separate tracks, import, lossy networks and a private report. Inactive modules release resources |
+| 8. Stabilization | Starts with 1. Full acceptance after 1–7 including 2 | 72 h, §22 hardware and applications, [RustMixer performance acceptance](performance.md) on the full graph, reproducible delivery with signature and rollback checks. Public release requires authorization |
 
-## Реестр рисков
+## Risk register
 
-| Риск | Вероятность / ущерб | Как обнаружить и что сделать |
+| Risk | Likelihood / impact | Detection and response |
 |---|---|---|
-| Нулевая цена подписи собственного пакета недостижима | Высокая / блокирует 2 | Евристика по ценам не заменяет подтверждение поставщика. Сверять программы и партнёра, поддерживать пользовательский путь и явно обозначать отсутствующий системный микрофон |
-| Установка меняет выбранную роль Windows | Средняя / критический | Снимки defaults до и после. Публикация только по явному запросу, остановить rollout при отличии |
-| Дрейф USB и встроенной карты | Высокая / высокий | Часы и заполнение кольца в течение часа, раздельные очереди, ограниченная коррекция ASRC |
-| UI задерживает RT | Средняя / критический | Заблокировать поток UI и остановить процесс при активном захвате. Только снимки и ограниченный IPC |
-| Плохие хвосты на малом буфере | Высокая / высокий | Измерять late, xrun и DPC отдельно, идентифицировать драйвер или длинный callback |
-| Плагин зависает или нарушает память | Высокая / критический | Отдельный процесс, дедлайн, bypass, остановка повторных загрузок после сбоев |
-| Профиль вызывает обратную связь | Средняя / высокий | Валидировать цикл, маркировать loopback и физический возврат, предусмотреть аварийное глушение |
-| Раскрытие конфигурации и звука | Средняя / высокий | IPC в сеансе, минимальные отчёты, ACL, запрет произвольных команд, сеть off |
-| Память скрытых окон и плагинов растёт | Высокая / высокий | Отчёт по всей группе, 100 циклов открытия, остановить невидимые подписки, выгрузить UI |
-| Изменение условий SDK и зависимостей | Средняя / высокий | Lockfile, SBOM, аудит лицензий и условий до принятия обновления, изоляция необязательных хостов |
-| Скрытая регрессия | Высокая / высокий | Повторять сохранённый граф RustMixer на том же ПК, фиксировать SHA и период. Учитывать все процессы и драйвер |
+| No zero-cost signing for our package | High / blocks 2 | Obtain provider confirmation instead of inferring eligibility from prices. Check programs and partners, keep the user-mode path and clearly identify missing system microphone support |
+| Installation changes a Windows role | Medium / critical | Compare defaults before and after. Publish only on explicit request. Stop rollout on differences |
+| USB and onboard clock drift | High / high | Log clocks and ring fill for an hour. Separate queues and bounded ASRC correction |
+| UI delays RT | Medium / critical | Block the UI thread and terminate its process during capture. Use only snapshots and bounded IPC |
+| Long tail at small buffers | High / high | Measure lateness, xruns and DPCs separately. Identify the driver or long callback |
+| Plugin hangs or corrupts memory | High / critical | Separate process, deadline, bypass and stop repeating failed loads |
+| Profile causes feedback | Medium / high | Validate cycles, mark loopback and physical returns, provide emergency mute |
+| Configuration or audio disclosure | Medium / high | Session IPC, minimal reports, ACLs, no arbitrary commands, network off |
+| Hidden windows and plugins retain growing memory | High / high | Measure the whole group, run 100 open cycles, stop invisible subscriptions and unload the UI |
+| SDK or dependency terms change | Medium / high | Lockfile, SBOM, license and terms review before accepting upgrades, isolate optional hosts |
+| Hidden regression | High / high | Repeat the saved RustMixer graph on the same PC. Record SHA and period. Include all processes and the driver |
 
-## Ближайшие эксперименты
+## Next experiments
 
-Ближайшие проверки относятся к 01.01–01.03 и продолжению работы с Slint. Для 00.01 фиксировать доступные результаты на каждом этапе. Для 00.04–00.06 нужны отдельные условия. Выход системных кабелей проходит полную проверку собственного драйвера. Подпись блокирует его поставку и связанные проверки. Общий бюджет и конечные функции сохраняются. [Открытые вопросы](open.md).
+Focus on 01.01–01.03 and continued Slint work. For 00.01 record available results at every stage. Tasks 00.04–00.06 need dedicated conditions. System cables require full testing of our driver. Signing gates its distribution and dependent checks. Overall costs and final features remain unchanged. [Open questions](open.md).

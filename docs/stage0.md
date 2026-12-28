@@ -1,50 +1,50 @@
-# Этап 0. Протокол завершения доступных экспериментов
+# Stage 0. Completion record for available experiments
 
-**Решение о переходе.** Выбран [Rust + Slint](adr/0001-slint.md). [Ограничения стенда и обязательные проверки](open.md) ведутся отдельно. Переход к разработке 01.01–01.03 разрешён. Закрытие лабораторного цикла не засчитывает критерии отложенных испытаний.
+**Transition decision.** [Rust + Slint](adr/0001-slint.md) selected. Track [rig limitations and mandatory checks](open.md) separately. Development on 01.01–01.03 is authorized. Completing the available lab cycle leaves deferred acceptance checks open.
 
-| Задача | Эксперимент и результат | Граница |
+| Task | Experiment and result | Limit |
 |---|---|---|
-| 00.01 | Определены [бюджеты RustMixer](performance.md), сохранены результаты подсистем | Серии 3 × 300 с, нагрузочные испытания, физический RTT и ETW входят в испытания движка |
-| 00.02 | Подтверждено решение, архив протоколов сохранён. Замеры ниже относятся к оптимизации Slint | Ручные UX, DPI, GPU и длительное масштабирование входят в 4 |
-| 00.03 | Изучены [требования WHCP и программы OSS](signing.md), [лицензии](licensing.md) | Гарантированная цена 0 ₽ не подтверждена. Собственный пакет обязателен. Расходов 0 ₽ |
-| 00.04 | 3 снимка в Windows 11 при неизменном PnP, разные процессы. Сравнение по точному opaque ID с учётом направления, состояния и трёх default-ролей. Повторов ключа и изменений между снимками — 0 | PnP и Windows 10 требуют отдельного стенда |
-| 00.05 | Открытие USB и встроенное аудио в shared пробовали дважды, оба вернули AUDCLNT_E_DEVICE_IN_USE (0x8889000A). Повторили на доступной паре виртуальных выходов | Независимые кварцы и коррекция ppm требуют свободных физических выходов |
-| 00.06 | Физический USB-вход. 60 с, 48 кГц, stereo f32, WASAPI shared, без записи или вывода | Физические выходы заняты. Другие частоты, замена устройства, фактическая задержка и тест под нагрузкой открыты |
+| 00.01 | Defined [RustMixer budgets](performance.md) and saved component results | 3 × 300 s series, stress tests, physical RTT and ETW are part of engine testing |
+| 00.02 | Decision confirmed and protocols archived. Measurements below concern Slint optimization | Manual UX, DPI, GPU and extended scaling belong to stage 4 |
+| 00.03 | Reviewed [WHCP requirements and OSS programs](signing.md) and [licenses](licensing.md) | Guaranteed cost of 0 RUB unconfirmed. Own package required. Expenditure 0 RUB |
+| 00.04 | Three Windows 11 snapshots with unchanged PnP and separate processes. Compared exact opaque IDs by direction, state and three default roles. Zero repeated keys or changes | PnP and Windows 10 require a separate rig |
+| 00.05 | Opening USB and onboard audio in shared mode twice returned AUDCLNT_E_DEVICE_IN_USE (0x8889000A). Repeated on an available virtual output pair | Independent oscillators and ppm correction need free physical outputs |
+| 00.06 | Physical USB input. 60 s, 48 kHz, stereo f32, WASAPI shared without recording or output | Physical outputs busy. Other rates, device replacement, actual latency and load tests remain open |
 
-## Устойчивость идентификаторов Windows
+## Windows identifier stability
 
-| Направление | ACTIVE | DISABLED | NOTPRESENT | UNPLUGGED |
+| Direction | ACTIVE | DISABLED | NOTPRESENT | UNPLUGGED |
 |---|---:|---:|---:|---:|
 | Capture | 10 | 1 | 11 | 2 |
 | Render | 12 | 2 | 4 | 1 |
 
-Всего 43 записи. Запрос `devices --snapshot` использует EnumAudioEndpoints с четырьмя флагами и GetDefaultAudioEndpoint для трёх ролей. В [сценарии сверки](../tools/snapshot.ps1) ключ — направление плюс регистрозависимая строка MMDevice. Серия включает повторные старты диагностической программы и работу потоков. См. [контракт идентичности устройств](driver.md). Стабильность при повторной установке драйвера на рабочем ПК из этого результата вывести нельзя. Сырые ID хранятся локально в measurements. Не включать их в публичные отчёты.
+43 entries. `devices --snapshot` calls EnumAudioEndpoints with four flags and GetDefaultAudioEndpoint for three roles. The [comparison script](../tools/snapshot.ps1) keys by direction and case-sensitive MMDevice string. Runs include diagnostic process restarts and active streams. See the [device identity contract](driver.md). This does not establish stability after driver reinstallation on the working PC. Keep raw IDs in local measurements and exclude them from public reports.
 
-## Раздельные события WASAPI
+## Separate WASAPI events
 
-Реально открыт вход USB Microphone. 60 с, период устройства 10 000 мкс, буфер 1056 кадров, 6 001 пакет, 2 880 480 кадров. Счётчики разрывов после старта, потерь по позиции кадров, ошибок часов и таймаутов равны нулю. Время между событиями p50 / p95 / p99 / max = 9998 / 10773 / 10899 / 11187 мкс. Время обслуживания события 6 / 7 / 8 / 105 мкс соответственно. Таймер измеряет участок от начала обработки события до освобождения пакетов. Входной пик в пределах точности вывода равен 0. Проверены получение буфера и синхронизация. Возбуждение микрофона и слышимость не подтверждены. [Журнал](results/usb-capture-stage0.txt).
+The actual USB Microphone input opened for 60 s. Device period 10,000 µs, buffer 1,056 frames, 6,001 packets, 2,880,480 frames. Zero post-start discontinuities, frame-position losses, clock errors or timeouts. Event spacing p50/p95/p99/max 9,998/10,773/10,899/11,187 µs. Event service 6/7/8/105 µs respectively. Timing covers event handling through packet release. Input peak rounded to 0. Buffer delivery and sync verified. Microphone excitation and audibility remain unverified. [Log](results/usb-capture-stage0.txt).
 
-Для пары выходов установлены флаги event callback и SILENT. Вызов IAudioClient::Initialize в shared вернул [ошибку занятости](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-initialize) до Start. Владелец exclusive-потока не установлен. Формат и настройки общего доступа сохранены.
+The output pair used event callback and SILENT. Shared IAudioClient::Initialize returned a [device busy error](https://learn.microsoft.com/en-us/windows/win32/api/audioclient/nf-audioclient-iaudioclient-initialize) before Start. The exclusive-stream owner is unknown. Format and sharing settings stayed intact.
 
-Два виртуальных выхода позволили проверить обработку временных меток IAudioClock. Для оценки дрейфа нужны длительные серии с независимыми физическими генераторами.
+Two virtual outputs allowed testing IAudioClock timestamp processing. Drift estimation needs extended runs on independent physical clocks.
 
-## Slint. Сокращение работы и замеры
+## Slint optimization and measurements
 
-Перевели панели на ListView с раздельными моделями. Списки создают только видимые строки. Сохраняем численные уровни, обновляем изменившиеся видимые строки. Сводка создаётся при смене числа доступных устройств или превышений. Inspector создаётся по требованию. Частота проверки при активном уровне — раз в 30 мс. После 20 тихих опросов — 90 мс. Уровни берутся из Core Audio. В итоге на полностью тихом источнике первый показ может запоздать до 90 мс и короткий пик может потеряться. На этапе 1 накапливать peak на движке независимо от кадра, передавать максимум за интервал. Пока сводка требует чтения всех приборов в видимом режиме. При сворачивании всех окон визуальные вычисления пропускаются, проверка видимости через 250 мс. При уходе в трей таймер опроса останавливается, возврат запрашивает обработчик оболочки.
+Moved panels to ListView with separate models. Lists create only visible rows. Retain numerical levels and refresh changed visible rows. Rebuild the summary on changes to available-device or threshold-exceedance counts. Create Inspector on demand. Poll Core Audio every 30 ms during activity and every 90 ms after 20 quiet polls. After silence the first display can lag up to 90 ms and miss short peaks. Stage 1 must accumulate peaks in the engine independently of rendering and send interval maxima. The visible summary still reads all meters. When all windows are minimized, skip visual computation and check visibility every 250 ms. Stop polling in the tray. A shell handler requests restore.
 
-Обе серии измеряют **только Slint**. На одном ПК release, один и тот же рендерер, 22 устройства и параметры окна. Каждому сценарию заданы прогрев 2 с и выборка 18 с, завершение около 25 с. 9–14 отсчётов на интервал. В таблице число после косой черты относится к оптимизированной сборке. Единицы — CPU всей машины, память в МиБ.
+Both series measure **Slint only**. Same PC, release, renderer, 22 devices and window settings. Each case has 2 s warmup, 18 s sampling, exit around 25 s and 9–14 samples per interval. Numbers after slashes refer to the optimized build. CPU is system-wide and memory is in MiB.
 
-| Режим | CPU сред., % | WS | Private WS | Private Bytes | Готовность, мс |
+| Mode | Mean CPU, % | WS | Private WS | Private Bytes | Ready, ms |
 |---|---|---|---|---|---|
-| Главное окно | 0,1735 / 0,1589 | 35,38 / 24,68 | 6,23 / 6,02 | 6,97 / 6,76 | 116 / 67 |
-| Два окна | 0,0877 / 0,1085 | 25,06 / 24,87 | 6,38 / 6,18 | 7,13 / 6,91 | 82 / 87 |
-| Трей | 0 / 0 | 25,70 / 25,58 | 6,01 / 5,85 | 6,76 / 6,60 | 104 / 66 |
+| Main window | 0.1735 / 0.1589 | 35.38 / 24.68 | 6.23 / 6.02 | 6.97 / 6.76 | 116 / 67 |
+| Two windows | 0.0877 / 0.1085 | 25.06 / 24.87 | 6.38 / 6.18 | 7.13 / 6.91 | 82 / 87 |
+| Tray | 0 / 0 | 25.70 / 25.58 | 6.01 / 5.85 | 6.76 / 6.60 | 104 / 66 |
 
-[CSV до и после](results/) отмечены slint-prev и slint-opt. До изменений p95 опроса 30,822 и 30,702 мс для одного и двух окон, после — 30,707 и 30,700 мс. В трее зарегистрирован один стартовый опрос, значок принят Shell. Для окна зафиксировано 820 активных показаний до изменений. Сигнал не синхронизирован между сериями, один прогон на случай. Среднее CPU с инспектором выросло на 0,0208 п.п. и требует повторения. Нельзя приписать весь разброс WS изменению кода. Остаётся превышение ориентира 16 МБ по WS. Отдельно переснять скрытие с освобождением процесса и суммой движка, учесть GPU и p99 кадра. Бюджеты §19 прежние.
+[Before and after CSVs](results/) use slint-prev and slint-opt. Polling p95 for one and two windows was 30.822 and 30.702 ms before, 30.707 and 30.700 ms after. The tray registered one startup poll and Shell accepted the icon. The window had 820 active readings before the change. Signal was unaligned between runs with one run per case. Mean CPU with the inspector rose by 0.0208 percentage points and needs repeating. WS variation cannot be attributed solely to code changes. WS remains over 16 MB. Remeasure hiding with process release, engine total, GPU and p99 frame time. §19 budgets stand.
 
-## Воспроизведение
+## Reproduction
 
-- Две точки состояния — `./tools/snapshot.ps1 -Case a` и `./tools/snapshot.ps1 -Case b -Compare a` после повторного запуска. Использовать новые имена.
-- `./target/release/devices.exe --ids` показывает ID локально. `./target/release/io-probe.exe capture 60 "<имя или ID>"` открывает только конкретный вход. `silence` вместо capture открывает только указанный выход. `loopback` получает статистику выбранного потока воспроизведения. Политика сохранения — только счётчики и агрегат peak.
-- `./target/release/clocks.exe 3600 "<выход USB>" "<выход встроенной карты>"` на свободном стенде. Частоты и периоды из описания потоков. На этой лаборатории короткий контроль доступных виртуальных портов отделён от аппаратной приёмки.
-- Собрать release с Cargo.lock и выполнить `./tools/ui.ps1 -Run slint-repeat -Seconds 60`. Следующие испытания относятся только к выбранному Slint.
+- Capture two states with `./tools/snapshot.ps1 -Case a`, restart, then `./tools/snapshot.ps1 -Case b -Compare a`. Use fresh names.
+- `./target/release/devices.exe --ids` shows IDs locally. `./target/release/io-probe.exe capture 60 "<name or ID>"` opens only the specified input. Replace capture with `silence` for only the selected output or `loopback` for statistics from that render stream. Retain only counters and aggregate peak.
+- Run `./target/release/clocks.exe 3600 "<USB output>" "<onboard output>"` on a free rig. Read rates and periods from stream descriptors. Local short checks of virtual ports are separate from hardware acceptance.
+- Build release with Cargo.lock and run `./tools/ui.ps1 -Run slint-repeat -Seconds 60`. Subsequent testing applies solely to the selected Slint stack.

@@ -1,25 +1,25 @@
-# Безопасность RustMixer
+# RustMixer security policy
 
-## Как сообщить об уязвимости
+## Report a vulnerability
 
-Отправьте [закрытый отчёт об уязвимости](https://github.com/sinzbtw/RustMixer/security/advisories/new) через **Security → Advisories → Report a vulnerability**. Отчёт получит владелец репозитория. Не размещайте детали уязвимости в Issues, Discussions, публичном PR или логе CI.
+Submit a [private vulnerability report](https://github.com/sinzbtw/RustMixer/security/advisories/new) under **Security → Advisories → Report a vulnerability**. The repository owner receives the report. Keep vulnerability details out of public Issues, Discussions, pull requests and CI logs.
 
-Укажите ревизию, версию Windows, затронутый компонент, необходимые права, шаги воспроизведения, ожидаемое поведение и возможные последствия. Удалите ключи, SID, названия и идентификаторы устройств, абсолютные пути, чужую переписку и аудиоданные. Если опубликован действующий секрет, отзовите его у поставщика и передайте ссылку на место раскрытия, без значения секрета.
+Include the revision, Windows version, affected component, required privileges, steps to reproduce, expected behavior and potential impact. Remove keys, SIDs, device names and IDs, absolute paths, other people's messages and audio. If a live secret was exposed, revoke it with the provider and share the location of the leak without the secret itself.
 
-Применимость проблемы, исправление и дату раскрытия обсуждайте в закрытом отчёте. При недоступности формы в Discussions можно запросить её восстановление без технических подробностей.
+Discuss applicability, fixes and disclosure timing in the private report. If the form is unavailable, request its restoration in Discussions without posting technical details.
 
-## Поддерживаемые версии
+## Supported versions
 
-Активно разрабатывается ветка `main`. Поддерживаемых стабильных выпусков пока нет. Для проверки укажите точный SHA, в том числе если ошибка воспроизводится в nightly. Согласование публикации релиза и установка лабораторного драйвера требуют отдельных разрешений.
+Development is active on `main`. There are no supported stable releases yet. Include the exact SHA even when reproducing an issue in a nightly build. Release publication and lab driver installation each require separate authorization.
 
-## RustSec и границы платформы
+## RustSec and platform boundaries
 
-Первый полный аудит нашёл [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) в zbus 5.19.0. Специально сформированное сообщение D-Bus может нарушить работу клиента. Зафиксированная версия i-slint-backend-winit 1.19.1 требует ветку 5.x только вне Windows, Apple, WASM и Android. Исправление из отчёта начинается с 6.9.0. Пути к этому пакету в графе Windows MSVC x64 нет. Для сторонних платформ текущий lockfile нельзя считать безопасным.
+The first complete audit found [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) in zbus 5.19.0. A crafted D-Bus message can disrupt the client. The pinned i-slint-backend-winit 1.19.1 requires the 5.x line only outside Windows, Apple, WASM and Android. The advisory lists fixes starting at 6.9.0. The Windows x64 MSVC dependency tree contains no path to the affected package. Treat the current lockfile as unsafe on other platforms.
 
-Аудит обрабатывает весь Cargo.lock, включая необязательные зависимости. CI сверяет найденные уязвимости с деревом cargo tree --locked на Windows x64 со всеми features и без них, включая build, normal и dev. Единственное рассмотренное сочетание идентификатора, имени и версии для неподдерживаемой системы сохраняется как предупреждение. Если этот пакет попадает в граф Windows, меняется его версия при всё ещё активной уязвимости, обнаруживается другая уязвимость, отсутствует отчёт или ломается аудит, job завершается с ошибкой. Проверять при обновлении Slint и до поддержки нового target. При устранении upstream удалить специальную проверку. Предупреждения о сопровождении публикуются отдельно от активных уязвимостей.
+Audit all of Cargo.lock, including optional dependencies. CI checks advisories against cargo tree --locked on Windows x64 with all features and with none, including build, normal and dev dependencies. Only the reviewed advisory ID, package name and version on an unsupported system remain a warning. The job fails if that package enters the Windows tree, its version changes while still affected, a different vulnerability appears, a report is missing or the audit fails. Recheck when upgrading Slint or adding a target. Remove the special case after an upstream fix. Report maintenance warnings separately from active vulnerabilities.
 
-Лаборатория предназначена для локального запуска в сеансе обычного пользователя. Перечисление устройств и чтение пиков выполняются на ПК. Отчёт CLI может содержать имена устройств. Сбор счётчиков PowerShell запускается отдельно по команде. Уровни индикатора не содержат PCM. Файлы measurements локальные.
+Run the lab locally as a standard user. Device enumeration and peak sampling stay on the PC. CLI reports can include device names. PowerShell counter collection is opt-in. Meter levels contain no PCM. Files in measurements stay local.
 
-Проверять изменения unsafe, FFI, IPC, ACL, профилей, прав каталогов и зависимостей. На сбоях парсера оставлять рабочую конфигурацию. Сетевой код опционален и выключен при запуске. Плагины и драйвер не получают доверие по факту установки. Тестовые сертификаты и Driver Verifier допускаются исключительно на изолированном стенде разработки.
+Review unsafe code, FFI, IPC, ACLs, profiles, directory permissions and dependency changes. Preserve the working configuration on parser failures. Network code is optional and off at startup. Installation alone grants no trust to plugins or drivers. Confine test certificates and Driver Verifier to an isolated development lab.
 
-[Проверки GitHub](docs/ci.md) дополняют аудит Cargo.lock и ручную проверку RT, IPC и unsafe-кода. Обычные задания CI читают исходники с `contents: read`. Только согласованное задание публикации по тегу получает `contents: write`. Храните ключи подписи отдельно от CI, проверяйте хэши и цепочки поставки. Удаляйте токены, абсолютные пути и персональные данные до отправки изменений и загрузки артефактов.
+[GitHub checks](docs/ci.md) complement Cargo.lock auditing and manual review of RT, IPC and unsafe code. Regular CI jobs use `contents: read`. Only the approved tag publication job receives `contents: write`. Keep signing keys separate from CI and verify hashes and supply chains. Remove tokens, absolute paths and personal data before pushing changes or uploading artifacts.

@@ -1,29 +1,29 @@
-# Возможности RustMixer
+# RustMixer feature matrix
 
-Функции определяют сценарии записи, связи, игр, прямых эфиров и студийной работы. Пользователь строит граф из физических и виртуальных входов, шин и выходов. Приоритеты P0–P3 задают порядок разработки. Исполнение проверяется по [плану](plan.md).
+These features support recording, communication, gaming, live streaming and studio work. Users build a graph of physical and virtual inputs, buses and outputs. P0–P3 sets development order. Check implementation against the [plan](plan.md).
 
-| Возможность | Зачем | Решение | Приоритет | Сложность | Улучшение или основание |
+| Feature | Use case | Decision | Priority | Complexity | Improvement or rationale |
 |---|---|---|---|---|---|
-| Физические входы и выходы | Слышать микс на разных устройствах | Да | P0 | Высокая | Независимые часы и восстановление по ID |
-| Виртуальные порты и кабели RustMixer | Микрофон и вывод для любых программ | Да | P1 | Критическая | Только запрошенные порты, барьер подписи |
-| Матрица маршрутизации | Разные миксы OBS, чата и мониторинга | Да | P0 | Высокая | Уровень каждого ребра, общий граф для трёх редакторов |
-| Выбор опорного устройства | Синхронизация | Изменить | P0 | Высокая | Явный master, оценка drift и резервный источник |
-| Gain, mute, solo, pan, mono, фаза | Контроль сигнала | Да | P0 | Средняя | Ramp, peak и RMS до и после |
-| EQ, gate, compressor, limiter | Обработка речи и музыки | Да | P1 | Высокая | Перестановка блоков, bypass без вычислений |
-| Тембр и разборчивость | Быстро менять тембр | Да | P2 | Средняя | Пресеты с точной настройкой параметров |
-| FX send/return, delay, reverb | Общие эффекты | Да | P2 | Высокая | Шины возврата с проверкой циклов |
-| Insert, ASIO patch, многоканал | DAW, внешняя обработка | По тестам | P2 | Высокая | Сначала измерить shared/exclusive, затем ASIO |
-| KS, MME | Старые устройства | Отложить | P3 | Высокая | Нужен воспроизводимый отказ основного пути |
-| App mixer | Разделение игры и связи | Да | P1 | Высокая | Сессии, правила, process loopback |
-| Макросы, локальный API | PTT, сцены, внешние команды | Да | P1 | Средняя | Локальная декларативная схема, CLI, MIDI |
-| MIDI, Stream Deck, WebSocket | Контроллеры | Исследовать | P2 | Средняя | Адаптеры по запросу, локальный доступ |
-| Сетевое аудио | Аудио в LAN | Да | P2 | Высокая | Проверить спецификацию, jitter и потерю |
-| Текстовые команды по LAN | Удалённое управление | Исключить из первой версии | P3 | Высокая | Не нужен сетевой доступ для локальной автоматизации |
-| Recorder, player | Запись и воспроизведение | Да | P2 | Средняя | Многодорожечные WAV/FLAC и soundboard |
-| Сохранение настроек | Быстро менять сценарии | Да | P1 | Средняя | Отдельные версии профиля и раскладки |
-| Импорт сцен XML | Переход со старых сцен | Исследовать | P3 | Средняя | Только известные поля с предпросмотром |
-| Фиксированная сетка | Представление управления | Исключить | P3 | Низкая | Мешают компактным и многомониторным раскладкам |
-| Трей, рестарт движка | Фоновая работа | Да | P1 | Средняя | UI перезапускается отдельно, диагностика xrun |
-| VST3, de-esser, подавление шума | Расширение базового DSP | Да | P2 | Высокая | Изоляция плагинов, бюджет задержки |
-| FLAC, WAV, многодорожечный Recorder | Монтаж и архив | Да | P2 | Средняя | Ограниченные очереди на диск |
-| Stereo width, фильтры, expander, delay | Точная настройка и согласование сигналов | Да | P1 | Высокая | Отчёт о задержке, автоматический bypass |
+| Physical inputs and outputs | Monitor on different devices | Yes | P0 | High | Independent clocks and recovery by ID |
+| RustMixer virtual ports and cables | Microphone and playback for any app | Yes | P1 | Critical | Requested ports only, signing gate |
+| Routing matrix | Separate OBS, chat and monitor mixes | Yes | P0 | High | Per-edge levels and a common graph for three editors |
+| Reference device selection | Synchronization | Revise | P0 | High | Explicit master, drift estimate and fallback source |
+| Gain, mute, solo, pan, mono, phase | Signal control | Yes | P0 | Medium | Ramps and pre/post peak and RMS |
+| EQ, gate, compressor, limiter | Voice and music | Yes | P1 | High | Reordering and zero-work bypass |
+| Tone and intelligibility | Quick tone changes | Yes | P2 | Medium | Presets with precise parameter controls |
+| FX send/return, delay, reverb | Shared effects | Yes | P2 | High | Return buses with cycle detection |
+| Insert, ASIO patch, multichannel | DAWs and outboard processing | Subject to tests | P2 | High | Measure shared/exclusive, then ASIO |
+| KS, MME | Legacy devices | Defer | P3 | High | Require reproducible failure of the main path |
+| App mixer | Independent game and chat control | Yes | P1 | High | Sessions, rules and process loopback |
+| Macros, local API | PTT, scenes, external commands | Yes | P1 | Medium | Declarative local schema, CLI and MIDI |
+| MIDI, Stream Deck, WebSocket | Controllers | Investigate | P2 | Medium | Opt-in adapters and local access |
+| Network audio | Audio over LAN | Yes | P2 | High | Check the specification, jitter and loss |
+| Text commands over LAN | Remote control | Exclude from the first release | P3 | High | Local automation requires no network access |
+| Recorder and player | Recording and playback | Yes | P2 | Medium | Multitrack WAV/FLAC and soundboard |
+| Saved settings | Fast scenario switching | Yes | P1 | Medium | Independent profile and layout versions |
+| XML scene import | Migrate older scenes | Investigate | P3 | Medium | Preview recognized fields only |
+| Fixed grid | Control layout | Exclude | P3 | Low | Conflicts with compact and multi-monitor layouts |
+| Tray and engine restart | Background use | Yes | P1 | Medium | Independent UI restart and xrun diagnostics |
+| VST3, de-esser, noise suppression | DSP extensions | Yes | P2 | High | Plugin isolation and latency budgets |
+| FLAC, WAV, multitrack recorder | Editing and archiving | Yes | P2 | Medium | Bounded disk queues |
+| Stereo width, filters, expander, delay | Signal adjustment and alignment | Yes | P1 | High | Latency reporting and automatic bypass |
