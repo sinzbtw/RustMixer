@@ -38,7 +38,7 @@ if(!(Test-Path "$include/shared/ks.h") -or !(Test-Path "$km/portcls.h")){throw '
 Push-Location $build
 try {
     $flags=@('/nologo','/W4','/WX','/O2','/std:c++17',"/I$vc/include","/I$include/ucrt","/I$include/shared")
-    & "$bin/cl.exe" @flags /EHsc /MT /Fe:test_transport.exe "$PSScriptRoot/test_transport.cpp" /link "/libpath:$vc/lib/x64" "/libpath:$lib/ucrt/x64" "/libpath:$lib/um/x64"
+    & "$bin/cl.exe" @flags /EHsc /MT "/I$include/um" /Fe:test_transport.exe "$PSScriptRoot/test_transport.cpp" /link "/libpath:$vc/lib/x64" "/libpath:$lib/ucrt/x64" "/libpath:$lib/um/x64"
     if($LASTEXITCODE){throw 'Host compilation failed'}
     & ./test_transport.exe
     if($LASTEXITCODE){throw 'Transport test failed'}

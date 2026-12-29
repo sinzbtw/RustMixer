@@ -3,7 +3,7 @@
 // No user pointers, custom IOCTLs, file I/O or installation policy here.
 #define INITGUID
 #include <portcls.h>
-#include "transport.h"
+#include "format.h"
 
 inline void* operator new(size_t, void* storage) noexcept { return storage; }
 
@@ -29,25 +29,6 @@ template<class Object>
 Object* create() {
     auto* bytes = ExAllocatePool2(POOL_FLAG_NON_PAGED, sizeof(Object), Tag);
     return bytes ? new(bytes) Object{} : nullptr;
-}
-
-bool supports(PKSDATAFORMAT data) {
-    if (!data || data->FormatSize < sizeof(KSDATAFORMAT_WAVEFORMATEX) ||
-        data->MajorFormat != KSDATAFORMAT_TYPE_AUDIO ||
-        data->SubFormat != KSDATAFORMAT_SUBTYPE_PCM ||
-        data->Specifier != KSDATAFORMAT_SPECIFIER_WAVEFORMATEX) return false;
-    const auto& f = reinterpret_cast<PKSDATAFORMAT_WAVEFORMATEX>(data)->WaveFormatEx;
-    if (f.nChannels != 2 || f.nSamplesPerSec != rm::Rate || f.wBitsPerSample != 16 ||
-        f.nBlockAlign != rm::FrameBytes || f.nAvgBytesPerSec != rm::Rate * rm::FrameBytes)
-        return false;
-    if (f.wFormatTag == WAVE_FORMAT_PCM) return f.cbSize == 0;
-    if (f.wFormatTag != WAVE_FORMAT_EXTENSIBLE ||
-        f.cbSize != sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX) ||
-        data->FormatSize < sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEXTENSIBLE))
-        return false;
-    const auto& ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE&>(f);
-    return ext.SubFormat == KSDATAFORMAT_SUBTYPE_PCM && ext.Samples.wValidBitsPerSample == 16 &&
-        ext.dwChannelMask == KSAUDIO_SPEAKER_STEREO;
 }
 
 template<class T, const GUID* Id>
@@ -78,10 +59,14 @@ class Stream final : public Unknown<IMiniportWaveRTStream, &IID_IMiniportWaveRTS
     Pair* pair{};
     PPORTWAVERTSTREAM port{};
     rm::Cursor* cursor{};
+    rm::Pcm selected{};
+    bool recording{};
     PMDL pages{};
     volatile LONG reported{};
 public:
-    void attach(Pair* cable, PPORTWAVERTSTREAM owner, bool input) {
+    void attach(Pair* cable, PPORTWAVERTSTREAM owner, bool input, rm::Pcm layout) {
+        selected = layout;
+        recording = input;
         pair = cable;
         pair->retain();
         port = owner;
@@ -89,12 +74,19 @@ public:
         cursor = input ? &pair->cable.capture : &pair->cable.render;
     }
     ~Stream() override {
+        if (!pair) return;
         if (pages) FreeAudioBuffer(pages, 0);
+        KIRQL prior;
+        KeAcquireSpinLock(&pair->lock, &prior);
+        pair->cable.format.release(recording);
+        KeReleaseSpinLock(&pair->lock, prior);
         port->Release();
         pair->drop();
     }
     STDMETHODIMP SetFormat(PKSDATAFORMAT format) override {
-        return supports(format) ? STATUS_SUCCESS : STATUS_NO_MATCH;
+        // Reopening both pins is required before changing the common clock or stride.
+        rm::Pcm candidate{};
+        return rm::decode(format, candidate) && selected == candidate ? STATUS_SUCCESS : STATUS_NO_MATCH;
     }
     STDMETHODIMP SetState(KSSTATE state) override {
         if (state < KSSTATE_STOP || state > KSSTATE_RUN) return STATUS_INVALID_PARAMETER;
@@ -107,7 +99,7 @@ public:
             pair->advance();
             cursor->running = state == KSSTATE_RUN;
             if (state == KSSTATE_STOP) cursor->position = 0;
-            InterlockedExchange(&reported, static_cast<LONG>(cursor->position * rm::FrameBytes));
+            InterlockedExchange(&reported, static_cast<LONG>(cursor->position * selected.bytes()));
         }
         KeReleaseSpinLock(&pair->lock, prior);
         return status;
@@ -118,7 +110,7 @@ public:
         KeRaiseIrql(DISPATCH_LEVEL, &irql);
         if (KeTryToAcquireSpinLockAtDpcLevel(&pair->lock)) {
             pair->advance();
-            InterlockedExchange(&reported, static_cast<LONG>(cursor->position * rm::FrameBytes));
+            InterlockedExchange(&reported, static_cast<LONG>(cursor->position * selected.bytes()));
             KeReleaseSpinLockFromDpcLevel(&pair->lock);
         }
         KeLowerIrql(irql);
@@ -131,8 +123,7 @@ public:
         *result = nullptr;
         *size = *offset = 0;
         *cache = MmCached;
-        if (pages || requested < rm::FrameBytes || requested > rm::MaxBuffer ||
-            requested % rm::FrameBytes) return STATUS_INVALID_PARAMETER;
+        if (pages || !selected.buffer(requested)) return STATUS_INVALID_PARAMETER;
         PHYSICAL_ADDRESS address{};
         address.QuadPart = MAXLONGLONG;
         PMDL mdl = port->AllocatePagesForMdl(address, requested);
@@ -157,7 +148,7 @@ public:
             return STATUS_DEVICE_BUSY;
         }
         pages = mdl;
-        *cursor = {data, requested / rm::FrameBytes, 0, false};
+        *cursor = {data, requested / selected.bytes(), 0, false};
         KeReleaseSpinLock(&pair->lock, prior);
         *result = mdl;
         *size = requested;
@@ -186,7 +177,8 @@ public:
 // Pin zero is the host on WaveRT and the external connector on Topology.
 // Pin one is always the physical connection between these two filters.
 struct Pins {
-    KSDATARANGE_AUDIO host{};
+    KSDATARANGE_AUDIO host[rm::Profiles]{};
+    PKSDATARANGE advertised[rm::Profiles]{};
     KSDATARANGE analog{};
     PKSDATARANGE data[2]{};
     PCPIN_DESCRIPTOR pins[2]{};
@@ -194,22 +186,24 @@ struct Pins {
     PCFILTER_DESCRIPTOR descriptor{};
 
     void configure(bool topology, bool capture) {
-        host.DataRange = {sizeof(host), 0, rm::FrameBytes, 0, KSDATAFORMAT_TYPE_AUDIO,
-            KSDATAFORMAT_SUBTYPE_PCM, KSDATAFORMAT_SPECIFIER_WAVEFORMATEX};
-        host.MaximumChannels = 2;
-        host.MinimumBitsPerSample = host.MaximumBitsPerSample = 16;
-        host.MinimumSampleFrequency = host.MaximumSampleFrequency = rm::Rate;
+        for (unsigned i = 0; i < rm::Profiles; ++i) {
+            const auto pcm = rm::profile(i);
+            auto& range = host[i];
+            rm::describe(range, pcm);
+            advertised[i] = &range.DataRange;
+        }
         analog = {sizeof(analog), 0, 0, 0, KSDATAFORMAT_TYPE_AUDIO,
             KSDATAFORMAT_SUBTYPE_ANALOG, KSDATAFORMAT_SPECIFIER_NONE};
-        data[0] = topology ? &analog : &host.DataRange;
+        data[0] = &analog;
         data[1] = &analog;
         const bool forward = topology == capture;
         for (ULONG i = 0; i < 2; ++i) {
             auto& pin = pins[i];
             auto& desc = pin.KsPinDescriptor;
             desc.DataFlow = (forward == (i == 0)) ? KSPIN_DATAFLOW_IN : KSPIN_DATAFLOW_OUT;
-            desc.DataRangesCount = 1;
-            desc.DataRanges = &data[i];
+            const bool isHost = !topology && i == 0;
+            desc.DataRangesCount = isHost ? rm::Profiles : 1u;
+            desc.DataRanges = isHost ? advertised : &data[i];
             desc.Category = &KSCATEGORY_AUDIO;
             if (topology && i == 0) desc.Category = capture ? &KSNODETYPE_MICROPHONE : &KSNODETYPE_SPEAKER;
             if (topology || i == 1) desc.Communication = KSPIN_COMMUNICATION_NONE;
@@ -248,21 +242,24 @@ public:
     STDMETHODIMP DataRangeIntersection(ULONG pin, PKSDATARANGE client, PKSDATARANGE match,
                                         ULONG size, void* result, PULONG needed) override {
         *needed = 0;
-        if (pin != 0 || match != &pins.host.DataRange ||
-            client->FormatSize < sizeof(KSDATARANGE_AUDIO)) return STATUS_NO_MATCH;
-        auto range = reinterpret_cast<PKSDATARANGE_AUDIO>(client);
-        if (range->MaximumChannels < 2 || range->MinimumBitsPerSample > 16 ||
-            range->MaximumBitsPerSample < 16 || range->MinimumSampleFrequency > rm::Rate ||
-            range->MaximumSampleFrequency < rm::Rate) return STATUS_NO_MATCH;
+        if (pin != 0 || !match) return STATUS_NO_MATCH;
+        unsigned index = 0;
+        while (index < rm::Profiles && match != pins.advertised[index]) ++index;
+        if (index == rm::Profiles) return STATUS_NO_MATCH;
+        const auto pcm = rm::profile(index);
+        if (!rm::contains(client, pcm)) return STATUS_NO_MATCH;
+        KIRQL prior;
+        KeAcquireSpinLock(&pair->lock, &prior);
+        const bool compatible = pair->cable.format.compatible(pcm);
+        KeReleaseSpinLock(&pair->lock, prior);
+        if (!compatible) return STATUS_NO_MATCH;
         *needed = sizeof(KSDATAFORMAT_WAVEFORMATEX);
         if (!size) return STATUS_BUFFER_OVERFLOW;
         if (size < *needed) return STATUS_BUFFER_TOO_SMALL;
         if (!result) return STATUS_INVALID_PARAMETER;
         auto* f = static_cast<PKSDATAFORMAT_WAVEFORMATEX>(result);
         RtlZeroMemory(f, *needed);
-        f->DataFormat = pins.host.DataRange;
-        f->DataFormat.FormatSize = *needed;
-        f->WaveFormatEx = {WAVE_FORMAT_PCM, 2, rm::Rate, rm::Rate * rm::FrameBytes, rm::FrameBytes, 16, 0};
+        rm::makeFormat(*f, pins.host[index], pcm);
         return STATUS_SUCCESS;
     }
 };
@@ -286,10 +283,20 @@ public:
     STDMETHODIMP NewStream(PMINIPORTWAVERTSTREAM* result, PPORTWAVERTSTREAM owner,
                             ULONG pin, BOOLEAN input, PKSDATAFORMAT format) override {
         *result = nullptr;
-        if (pin != 0 || !owner || capture != !!input || !supports(format)) return STATUS_NO_MATCH;
+        rm::Pcm layout{};
+        if (pin != 0 || !owner || capture != !!input || !rm::decode(format, layout)) return STATUS_NO_MATCH;
         auto* stream = create<Stream>();
         if (!stream) return STATUS_INSUFFICIENT_RESOURCES;
-        stream->attach(pair, owner, capture);
+        // Range enumeration is advisory. Two opens may race after intersection.
+        KIRQL prior;
+        KeAcquireSpinLock(&pair->lock, &prior);
+        const bool claimed = pair->cable.format.claim(capture, layout);
+        KeReleaseSpinLock(&pair->lock, prior);
+        if (!claimed) {
+            stream->Release();
+            return STATUS_NO_MATCH;
+        }
+        stream->attach(pair, owner, capture, layout);
         *result = stream;
         return STATUS_SUCCESS;
     }

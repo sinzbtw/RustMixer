@@ -4,10 +4,64 @@
 // One instance per explicitly provisioned cable. PortCls owns the cyclic buffers.
 // The caller serializes buffer lifetime, state changes and cursor queries.
 namespace rm {
-constexpr unsigned Rate = 48000;
-constexpr unsigned FrameBytes = 4;
-constexpr unsigned MaxBuffer = Rate * FrameBytes / 10;
-constexpr unsigned MaxBurst = Rate / 100; // bound work in a position query
+// Keep the default stereo cable first in the published order.
+constexpr unsigned Rates[] = {48000, 44100, 96000, 88200, 192000, 176400};
+constexpr unsigned Widths[] = {16, 24, 32};
+constexpr unsigned WidthCount = sizeof(Widths) / sizeof(*Widths);
+constexpr unsigned RateCount = sizeof(Rates) / sizeof(*Rates);
+
+// Normalized packed PCM. A pair never converts between clocks or sample layouts.
+struct Pcm {
+    unsigned rate;
+    unsigned channels;
+    unsigned bits;
+
+    constexpr bool operator==(Pcm other) const {
+        return rate == other.rate && channels == other.channels && bits == other.bits;
+    }
+    constexpr bool valid() const {
+        if (channels != 1 && channels != 2) return false;
+        bool knownRate = false;
+        for (auto frequency : Rates) knownRate |= rate == frequency;
+        for (auto width : Widths) if (bits == width) return knownRate;
+        return false;
+    }
+    constexpr unsigned bytes() const { return channels * (bits / 8); }
+    constexpr unsigned perSecond() const { return rate * bytes(); }
+    constexpr bool accepts(unsigned alignment, unsigned average) const {
+        return valid() && bytes() == alignment && perSecond() == average;
+    }
+    constexpr bool buffer(unsigned size) const {
+        return valid() && size >= bytes() && size <= perSecond() / 10 && size % bytes() == 0;
+    }
+};
+
+constexpr Pcm DefaultPcm{48000, 2, 16};
+constexpr unsigned MaxBuffer = Pcm{192000, 2, 32}.perSecond() / 10;
+constexpr unsigned Profiles = RateCount * WidthCount * 2;
+constexpr Pcm profile(unsigned index) {
+    if (index >= Profiles) return {};
+    return {Rates[index / (WidthCount * 2)], 2 - index % 2, Widths[(index / 2) % WidthCount]};
+}
+
+struct Agreement {
+    Pcm pcm = DefaultPcm;
+    unsigned ends{};
+
+    bool compatible(Pcm candidate) const {
+        return candidate.valid() && (!ends || pcm == candidate);
+    }
+    bool claim(bool input, Pcm candidate) {
+        const unsigned bit = input ? 2u : 1u;
+        if ((ends & bit) || !compatible(candidate)) return false;
+        if (!ends) pcm = candidate;
+        ends |= bit;
+        return true;
+    }
+    void release(bool input) {
+        ends &= ~(input ? 2u : 1u);
+    }
+};
 
 struct Cursor {
     unsigned char* data{};
@@ -24,6 +78,7 @@ struct Cursor {
 };
 
 struct Cable {
+    Agreement format{};
     Cursor render{};
     Cursor capture{};
     unsigned long long last{};
@@ -39,11 +94,15 @@ struct Cable {
             fraction = 0;
             return;
         }
-        // 48 frames per millisecond. Split before multiplying to avoid overflow.
-        const unsigned tail = static_cast<unsigned>(delta % 10000) * 48 + fraction;
-        auto frames = delta / 10000 * 48 + tail / 10000;
-        fraction = tail % 10000;
-        unsigned limit = MaxBurst;
+        // Split whole seconds from the subsecond product. Even the largest
+        // possible time gap fits in 64 bits. Preserve fractions at 44.1 kHz.
+        constexpr unsigned long long ticks = 10000000;
+        const auto rate = format.pcm.rate;
+        const unsigned frameBytes = format.pcm.bytes();
+        const auto tail = (delta % ticks) * rate + fraction;
+        auto frames = delta / ticks * rate + tail / ticks;
+        fraction = static_cast<unsigned>(tail % ticks);
+        unsigned limit = rate / 100;
         if (render.running && render.frames < limit) limit = render.frames;
         if (capture.running && capture.frames < limit) limit = capture.frames;
         if (frames > limit) {
@@ -52,7 +111,7 @@ struct Cable {
             if (render.running) render.skip(excess);
             if (capture.running) {
                 // Never expose stale audio after a scheduling gap.
-                for (unsigned i = 0; i < capture.frames * FrameBytes; ++i)
+                for (unsigned i = 0; i < capture.frames * frameBytes; ++i)
                     capture.data[i] = 0;
                 capture.skip(excess);
             }
@@ -63,9 +122,9 @@ struct Cable {
             return;
         }
         for (unsigned i = 0; i < frames; ++i) {
-            auto* dst = capture.data + capture.position * FrameBytes;
-            const auto* src = render.running ? render.data + render.position * FrameBytes : nullptr;
-            for (unsigned j = 0; j < FrameBytes; ++j) dst[j] = src ? src[j] : 0;
+            auto* dst = capture.data + capture.position * frameBytes;
+            const auto* src = render.running ? render.data + render.position * frameBytes : nullptr;
+            for (unsigned j = 0; j < frameBytes; ++j) dst[j] = src ? src[j] : 0;
             if (render.running) render.step();
             capture.step();
         }
