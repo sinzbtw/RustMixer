@@ -455,7 +455,7 @@ impl Session {
         };
         let mut scratch = vec![0.; 2 * largest];
         stats.converter_delay_frames = mix.as_ref().map_or(0, |m| m.conversion_delay);
-        let mut levels = vec![0; sources.len() * control.bus_peaks.len()];
+        let mut levels = vec![0; control.level_count()];
         for ((meter, &hz), &size) in control.clocks.iter().zip(&rates).zip(&capacity) {
             meter.prepare(hz, stats.rate, size);
         }
@@ -488,7 +488,7 @@ impl Session {
             let mut frames = 0;
             if let Some(mixer) = &mut mix {
                 if let Some(version) = control.pending_levels(applied, &mut levels) {
-                    if mixer.apply_strips(&levels, ramp).is_err() {
+                    if mixer.apply_mix(&levels, ramp).is_err() {
                         return Err(Error::from_hresult(E_UNEXPECTED));
                     }
                     applied = Some(version);

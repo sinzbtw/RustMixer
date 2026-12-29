@@ -24,12 +24,17 @@ foreach($endpoint in $Loopback){$arguments+=@('--loopback',('"'+$endpoint+'"'),'
 $server=Start-Process $engine -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput "$folder/engine.txt"
 function Read-Mixer([int]$Bus=0) {
     $raw=& $engine --bus $Bus mixer $server.Id
+    $master=1000
+    if($raw -match ' master=(\d+) '){
+        $master=[int]$Matches[1]
+        $raw=$raw.Replace(" master=$master "," ")
+    }
     if($LASTEXITCODE -ne 0 -or !$raw.Contains(" bus=$Bus buses=3 strips=[")){throw "Wrong bus $Bus"}
     $raw=$raw.Replace(" bus=$Bus buses=3 strips=["," strips=[")
     if($LASTEXITCODE -ne 0 -or $raw -notmatch '^frames=(\d+) .*xruns=0 discontinuities=0 revision=(\d+) applied=(\d+) gains_permille=\[(\d+), (\d+)\] strips=\[([0-9a-f]+):[0-9a-f]+, ([0-9a-f]+):[0-9a-f]+\]$'){
         throw 'Invalid or interrupted mix'
     }
-    [pscustomobject]@{ Frames=[long]$Matches[1]; Revision=[int]$Matches[2]; Applied=[int]$Matches[3]
+    [pscustomobject]@{ Master=$master; Frames=[long]$Matches[1]; Revision=[int]$Matches[2]; Applied=[int]$Matches[3]
         First=[int]$Matches[4]; Second=[int]$Matches[5]
         StripA=[Convert]::ToUInt32($Matches[6],16); StripB=[Convert]::ToUInt32($Matches[7],16) }
 }
@@ -80,18 +85,24 @@ try {
         if($LASTEXITCODE){throw 'Aux solo failed'}
         $null=& $engine --bus 2 tap $server.Id 0 rr pre
         if($LASTEXITCODE){throw 'Aux tap failed'}
+        $null=& $engine bus-mute $server.Id 2 on
+        if($LASTEXITCODE){throw 'Bus mute failed'}
+        $null=& $engine bus-gain $server.Id 2 620
+        if($LASTEXITCODE -or (Read-Mixer 2).Master -ne 1644){throw 'Muted bus lost its stored gain'}
+        $null=& $engine bus-mute $server.Id 2 off
+        if($LASTEXITCODE){throw 'Bus unmute failed'}
         if(!$secondClient.WaitForExit(8500) -or $secondClient.ExitCode){throw 'Aux client failed'}
         if(!$client.WaitForExit(8500) -or $client.ExitCode){throw 'Slint client failed'}
     }finally{
         if($secondClient -and !$secondClient.HasExited){$secondClient.Kill()}
         if(!$client.HasExited){$client.Kill()}
     }
-    $received=@(Get-Content $trace | Where-Object {$_ -match '^engine_frames=\d+ applied=19 ipc_us=\d+$'})
-    $auxReceived=@(Get-Content $auxLog | Where-Object {$_ -match '^bus=2 engine_frames=\d+ applied=19 ipc_us=\d+$'})
+    $received=@(Get-Content $trace | Where-Object {$_ -match '^engine_frames=\d+ applied=22 master=1000 ipc_us=\d+$'})
+    $auxReceived=@(Get-Content $auxLog | Where-Object {$_ -match '^bus=2 engine_frames=\d+ applied=22 master=620 ipc_us=\d+$'})
     $other=Read-Mixer 1
     $aux=Read-Mixer 2
-    if(!$auxReceived.Count -or $other.StripA -ne 1524 -or $other.StripB -ne 1524 -or
-        $aux.StripA -ne (2147483648L + 2048 + 325) -or $aux.StripB -ne 1524 -or $aux.Applied -ne 19){
+    if($other.Master -ne 1000 -or $aux.Master -ne 620 -or !$auxReceived.Count -or $other.StripA -ne 1524 -or $other.StripB -ne 1524 -or
+        $aux.StripA -ne (2147483648L + 2048 + 325) -or $aux.StripB -ne 1524 -or $aux.Applied -ne 22){
         throw 'Bus state or acknowledgement mismatch'
     }
     foreach($portIndex in @(0,1)) {
@@ -103,8 +114,8 @@ try {
         $timing
     }
     $end=Read-Mixer
-    if (!$received.Count -or $end.Frames -le $during.Frames -or $during.Frames -le $start.Frames -or
-        $end.Applied -ne 19 -or $end.Revision -ne 19 -or $end.StripA -ne 750 -or $end.StripB -ne 500) {
+    if ($end.Master -ne 1000 -or !$received.Count -or $end.Frames -le $during.Frames -or $during.Frames -le $start.Frames -or
+        $end.Applied -ne 22 -or $end.Revision -ne 22 -or $end.StripA -ne 750 -or $end.StripB -ne 500) {
         throw 'Missing confirmed state after client exit'
     }
     "frames=$($end.Frames) revision=$($end.Applied) main_samples=$($received.Count) aux_samples=$($auxReceived.Count) gains=$($end.First),$($end.Second)"

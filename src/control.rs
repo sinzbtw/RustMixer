@@ -46,6 +46,7 @@ impl Control {
         let count = gains
             .len()
             .checked_mul(buses)
+            .and_then(|n| n.checked_add(buses))
             .ok_or(ErrorKind::InvalidInput)?;
         let mut levels = Vec::new();
         levels
@@ -60,6 +61,8 @@ impl Control {
                 levels.push(AtomicU32::new(strip.word()));
             }
         }
+        // Append one stereo master per destination to the same revision as its sends.
+        levels.extend((0..buses).map(|_| AtomicU32::new(1000)));
         Ok(Self {
             stop: false.into(),
             frames: 0.into(),
@@ -83,6 +86,16 @@ impl Control {
         let width = self.input_peaks.len();
         let start = bus as usize * width;
         Some(&self.levels[start..start + width])
+    }
+
+    fn master(&self, bus: u32) -> Option<&AtomicU32> {
+        self.bus_peaks.get(bus as usize)?;
+        let first = self.levels.len() - self.bus_peaks.len();
+        self.levels.get(first + bus as usize)
+    }
+
+    pub(crate) fn level_count(&self) -> usize {
+        self.levels.len()
     }
 
     /// One bounded pass on the audio thread. Ignore scratch on None.
@@ -112,6 +125,18 @@ impl Control {
         let Some(value) = self.bus(bus).and_then(|row| row.get(port as usize)) else {
             return false;
         };
+        self.publish(value, command)
+    }
+
+    fn edit_master(&self, bus: u32, command: Edit) -> bool {
+        if self.input_peaks.is_empty() || !matches!(command, Edit::Fader(_) | Edit::Mute(_)) {
+            return false;
+        }
+        self.master(bus)
+            .is_some_and(|value| self.publish(value, command))
+    }
+
+    fn publish(&self, value: &AtomicU32, command: Edit) -> bool {
         let Some(next) = Strip::from_word(value.load(SeqCst)).and_then(|s| s.edit(command)) else {
             return false;
         };
@@ -175,6 +200,10 @@ impl Control {
             if self.bus_peaks.len() > 1 {
                 write!(reply, " bus={bus} buses={}", self.bus_peaks.len()).unwrap();
             }
+            let master = self.master(bus).unwrap().load(SeqCst);
+            if master != 1000 {
+                write!(reply, " master={master}").unwrap();
+            }
             reply.push_str(" strips=[");
             for (i, (&word, peak)) in strips.iter().zip(&self.input_peaks).enumerate() {
                 if i > 0 {
@@ -203,6 +232,7 @@ pub struct Snapshot {
     pub gains: Vec<u32>,
     pub bus: u32,
     pub buses: u32,
+    pub master: Strip,
     pub strips: Vec<Strip>,
     pub inputs: Vec<f32>,
 }
@@ -216,6 +246,14 @@ impl Snapshot {
         let (wire, details) = match wire.split_once(" strips=[") {
             Some((base, tail)) => (base, Some(tail.strip_suffix(']').ok_or_else(fail)?)),
             None => (wire, None),
+        };
+        let (wire, master) = match wire.split_once(" master=") {
+            Some((base, raw)) if details.is_some() => {
+                let word = raw.parse::<u32>().map_err(|_| fail())?;
+                (base, Strip::from_master(word).ok_or_else(fail)?)
+            }
+            None => (wire, Strip::new(1000).unwrap()),
+            _ => return Err(fail()),
         };
         let (wire, bus, buses) = if let Some((base, info)) = wire.split_once(" bus=") {
             let (index, count) = info.split_once(" buses=").ok_or_else(fail)?;
@@ -278,6 +316,7 @@ impl Snapshot {
             gains,
             bus,
             buses,
+            master,
             strips,
             inputs,
         })
@@ -292,6 +331,7 @@ pub enum Request {
     Edit(u32, Edit),
     View(u32),
     Clock(u32),
+    Master(u32, Edit),
     Send(u32, u32, Edit),
     Stop,
 }
@@ -305,6 +345,9 @@ impl Request {
             Self::Mixer => (3, 0, 0),
             Self::View(bus) => (17, bus, 0),
             Self::Clock(port) => (18, port, 0),
+            Self::Master(bus, Edit::Fader(n @ 0..=1000)) => (19, bus, n),
+            Self::Master(bus, Edit::Mute(on)) => (20, bus, on.into()),
+            Self::Master(..) => (u32::MAX, 0, 0),
             Self::Send(bus, port, edit) => {
                 let (op, n) = edit.words();
                 if port <= u16::MAX as u32 && (4..=16).contains(&op) {
@@ -347,6 +390,8 @@ impl Request {
             (3, 0, 0) => Some(Self::Mixer),
             (17, bus, 0) => Some(Self::View(bus)),
             (18, port, 0) => Some(Self::Clock(port)),
+            (19, bus, gain @ 0..=1000) => Some(Self::Master(bus, Edit::Fader(gain))),
+            (20, bus, flag @ 0..=1) => Some(Self::Master(bus, Edit::Mute(flag != 0))),
             (kind @ 0x104..=0x110, bus, packed) => Edit::decode(kind - 0x100, packed & 0xffff)
                 .map(|edit| Self::Send(bus, packed >> 16, edit)),
             (kind, i, n) => Edit::decode(kind, n).map(|edit| Self::Edit(i, edit)),
@@ -526,6 +571,9 @@ impl Server {
             Some(Request::Clock(port)) => control
                 .input_clock(port)
                 .unwrap_or_else(|| "invalid request".to_owned()),
+            Some(Request::Master(bus, edit)) if control.edit_master(bus, edit) => {
+                control.bus_snapshot(bus, true)
+            }
             Some(Request::Send(bus, i, edit)) if control.edit_bus(bus, i, edit) => {
                 control.bus_snapshot(bus, true)
             }
@@ -641,6 +689,40 @@ pub fn send(pid: u32, request: Request) -> Result<String> {
 mod tests {
     use super::*;
     #[test]
+    fn master_state_is_local_to_the_bus_and_shares_the_strip_revision() {
+        let c = Control::with_buses(&[800], 2).unwrap();
+        let read = |bus| Snapshot::parse(&c.bus_snapshot(bus, true)).unwrap();
+        assert_eq!(read(1).master.word(), 1000);
+        assert!(!c.edit_master(2, Edit::Mute(true)));
+        assert!(!c.edit_master(0, Edit::Solo(true)));
+        assert!(!c.edit_master(0, Edit::Fader(1001)));
+        assert_eq!(read(0).revision, 0);
+        for edit in [Edit::Mute(true), Edit::Fader(425)] {
+            let request = Request::Master(1, edit);
+            assert_eq!(Request::decode(&request.encode()), Some(request));
+            assert!(c.edit_master(1, edit));
+        }
+        assert_eq!(read(1).master.word(), 1024 + 425);
+        assert_eq!(read(0).master.word(), 1000);
+        let mut levels = [0; 4];
+        assert_eq!(c.pending_levels(None, &mut levels), Some(2));
+        assert_eq!(levels, [800, 1024 + 800, 1000, 1024 + 425]);
+        let row = c.bus_snapshot(1, true);
+        assert!(row.contains(" master=1449 "));
+        for malformed in ["1001", "2048", "0 master=0", "-1"] {
+            assert!(
+                Snapshot::parse(&row.replace("master=1449", &format!("master={malformed}")))
+                    .is_err()
+            );
+        }
+        assert!(c.edit_master(1, Edit::Mute(false)));
+        assert_eq!(read(1).master.word(), 425);
+        for edit in [Edit::Fader(1001), Edit::Solo(true)] {
+            assert!(Request::decode(&Request::Master(1, edit).encode()).is_none());
+        }
+    }
+
+    #[test]
     fn clock_query_is_read_only_and_rejects_payloads() {
         let op = Request::Clock(1);
         let mut bytes = op.encode();
@@ -673,7 +755,7 @@ mod tests {
         assert_eq!(read(2).gains, [600, 725]);
         assert_eq!((read(2).bus, read(2).buses), (2, 3));
         assert_eq!(read(0).revision, 2);
-        let mut words = [0; 6];
+        let mut words = [0; 9];
         assert_eq!(c.pending_levels(None, &mut words), Some(2));
         assert_eq!(words[5], 725);
         let wire = c.bus_snapshot(2, true);
@@ -729,26 +811,26 @@ mod tests {
     #[test]
     fn audio_skips_incomplete_gains_and_coalesces_completed_commands() {
         let control = Control::new(&[200, 400]);
-        let mut gains = [0, 0];
+        let mut gains = [0; 3];
         assert_eq!(control.pending_levels(None, &mut gains), Some(0));
-        assert_eq!(gains, [200, 400]);
+        assert_eq!(gains, [200, 400, 1000]);
         assert_eq!(control.pending_levels(Some(0), &mut gains), None);
 
         // Pause the writer between storing the first gain and committing it.
         control.sequence.store(1, SeqCst);
         control.levels[0].store(800, SeqCst);
         assert_eq!(control.pending_levels(Some(0), &mut gains), None);
-        assert_eq!(gains, [200, 400]);
+        assert_eq!(gains, [200, 400, 1000]);
         control.sequence.store(2, SeqCst);
         assert!(control.apply(1, 0));
         assert_eq!(control.pending_levels(Some(0), &mut gains), Some(2));
-        assert_eq!(gains, [800, 0]);
+        assert_eq!(gains, [800, 0, 1000]);
         assert_eq!(Snapshot::parse(&control.report()).unwrap().revision, 2);
 
         // Reopening a stream needs the last complete set even if no command changed.
         gains.fill(0);
         assert_eq!(control.pending_levels(None, &mut gains), Some(2));
-        assert_eq!(gains, [800, 0]);
+        assert_eq!(gains, [800, 0, 1000]);
     }
 
     #[test]
@@ -762,7 +844,7 @@ mod tests {
                 }
             });
             let mut previous = None;
-            let mut gains = [0; 2];
+            let mut gains = [0; 3];
             loop {
                 if let Some(version) = control.pending_levels(previous, &mut gains) {
                     let pairs = version / 2;
@@ -776,7 +858,7 @@ mod tests {
             }
             writer.join().unwrap();
             assert_eq!(control.pending_levels(None, &mut gains), Some(100_000));
-            assert_eq!(gains, [50_000 % 1001; 2]);
+            assert_eq!(gains, [50_000 % 1001, 50_000 % 1001, 1000]);
         });
     }
 

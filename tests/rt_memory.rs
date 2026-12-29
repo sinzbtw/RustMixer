@@ -107,7 +107,20 @@ fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
                 .edit(Edit::Route(2, n % 7 == 0))
                 .unwrap();
             mixer
-                .apply_strips(&[a.word(), b.word(), b.word(), a.word(), 0, a.word()], 240)
+                .apply_mix(
+                    &[
+                        a.word(),
+                        b.word(),
+                        b.word(),
+                        a.word(),
+                        0,
+                        a.word(),
+                        1000,
+                        1024 + 500,
+                        (n % 1001) as u32,
+                    ],
+                    240,
+                )
                 .unwrap();
             mixer.enqueue(0, Some(&mono[..frames]), 1, frames).unwrap();
             let packet = (n % 7 != 0).then_some(&stereo[..frames * 2]);

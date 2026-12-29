@@ -64,6 +64,8 @@ Select **Mixer** to adjust input gain, balance, polarity, Mute and Solo. Mute pr
 
 To build a second mix, add `--aux` to the analysis command. Repeat it for more stereo buses. Use the arrows above the meter to select **Main** or **Aux 1** in either view. Each auxiliary send starts muted. Set its gain and then unmute it. Solo affects only the selected bus. [Bus commands and verification](docs/engine.md#independent-stereo-buses).
 
+Use **Bus gain** and **Mute** below the meter to control the selected output in either view. Muting a bus keeps its saved level and individual sends. [Output controls and CLI](docs/engine.md#bus-output-controls).
+
 ## Use the Slint monitor
 
 The input and output panels show Core Audio peak meters. The sliders set local alert thresholds. **Inspect** opens a summary window, **Theme** switches appearance, and **Tray** hides the windows. Click the tray icon to restore the monitor. The monitor refreshes the list when Windows reports a device change. Local thresholds follow the endpoint ID while the monitor is running. Run `./target/release/devices.exe --watch=30` for a 30-second notification log without device names or IDs.

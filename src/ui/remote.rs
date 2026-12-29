@@ -85,6 +85,9 @@ slint::slint! {
         in property <int> bus;
         in property <int> buses: 1;
         callback select-bus(int);
+        in property <int> master-gain: 1000;
+        in property <bool> master-muted;
+        callback master-edit(int,int);
         in property <[Channel]> channels;
         in property <[int]> peaks;
         private property <bool> matrix;
@@ -99,7 +102,7 @@ slint::slint! {
                 Text { text: root.state; vertical-alignment: center; color: root.connected ? #55ddc4 : #ffa971; }
             }
             Rectangle {
-                background: #1c222c; border-radius: 10px; height: 92px;
+                background: #1c222c; border-radius: 10px; height: root.channels.length == 0 ? 92px : 138px;
                 VerticalLayout {
                     padding: 16px; spacing: 9px;
                     HorizontalLayout {
@@ -125,6 +128,21 @@ slint::slint! {
                         Rectangle {
                             width: parent.width * clamp(root.db + 60,0,60) / 60;
                             background: root.db >= 0 ? #ffab67 : #23c3ac;
+                        }
+                    }
+                    if root.channels.length > 0: HorizontalLayout {
+                        height: 36px; spacing: 9px;
+                        Text {width: 82px; text: @tr("Bus gain"); color: #b6c9df; vertical-alignment: center;}
+                        master := Slider {
+                            minimum: 0; maximum: 1000; value: root.master-gain;
+                            enabled: root.connected; accessible-label: @tr("Selected bus output level");
+                            released(n) => {root.master-edit(4,round(n));}
+                        }
+                        Text {width: 68px; text: round(master.value) / 10 + " %"; color: #dfe9f8; vertical-alignment: center; horizontal-alignment: right;}
+                        Switch {
+                            width: 86px; label: root.master-muted ? @tr("Unmute") : @tr("Mute");
+                            enabled: root.connected; active: root.master-muted; accent: #ff947c;
+                            switch-now => { root.master-edit(5,root.master-muted ? 0 : 1); }
                         }
                     }
                 }
@@ -249,6 +267,7 @@ slint::slint! {
 enum Signal {
     Poll(u32),
     Set(u32, u32, Edit),
+    Master(u32, Edit),
 }
 
 pub fn open(
@@ -278,6 +297,7 @@ pub fn open(
                     Signal::Set(0, i, edit) => (0, Request::Edit(i, edit)),
                     Signal::Poll(0) => (0, Request::Mixer),
                     Signal::Set(bus, i, edit) => (bus, Request::Send(bus, i, edit)),
+                    Signal::Master(bus, edit) => (bus, Request::Master(bus, edit)),
                     Signal::Poll(bus) => (bus, Request::View(bus)),
                 };
                 let reply = send(pid, request)
@@ -302,15 +322,20 @@ pub fn open(
     let connected = Rc::new(Cell::new(false));
     let submit = tx.clone();
     let manual = ui.as_weak();
-    ui.on_commit(move |i, op, value| {
+    let queue_edit = move |port: Option<u32>, op: i32, value: i32| {
         let view = manual.unwrap();
         let Some(edit) = Edit::decode(op as u32, value as u32) else {
             return;
         };
-        if i < 0 || !view.get_connected() {
+        if !view.get_connected() {
             return;
         }
-        if let Err(e) = submit.try_send(Signal::Set(view.get_bus() as u32, i as u32, edit)) {
+        let bus = view.get_bus() as u32;
+        let action = match port {
+            Some(i) => Signal::Set(bus, i, edit),
+            None => Signal::Master(bus, edit),
+        };
+        if let Err(e) = submit.try_send(action) {
             view.set_progress(
                 match e {
                     TrySendError::Full(_) => "Queue full. Retry the adjustment.",
@@ -319,7 +344,15 @@ pub fn open(
                 .into(),
             );
         }
+    };
+    let queue_edit = Rc::new(queue_edit);
+    let channel_edit = queue_edit.clone();
+    ui.on_commit(move |i, op, value| {
+        if let Ok(port) = u32::try_from(i) {
+            channel_edit(Some(port), op, value);
+        }
     });
+    ui.on_master_edit(move |op, value| queue_edit(None, op, value));
     // Every queued edit carries the bus shown at gesture time. Freeze edits
     // during a switch and ignore old replies until the new row arrives.
     let switcher = tx.clone();
@@ -420,6 +453,12 @@ pub fn open(
                         }
                     }
                     let peak = rustmixer_lab::audio::level(snapshot.peak).unwrap_or(-60);
+                    if view.get_master_gain() != snapshot.master.gain() as i32 {
+                        view.set_master_gain(snapshot.master.gain() as i32);
+                    }
+                    if view.get_master_muted() != snapshot.master.muted() {
+                        view.set_master_muted(snapshot.master.muted());
+                    }
                     if peak != view.get_db() {
                         view.set_db(peak);
                     }
@@ -451,7 +490,7 @@ pub fn open(
                         }
                         if trace {
                             println!(
-                                "{}engine_frames={} applied={} ipc_us={}",
+                                "{}engine_frames={} applied={} master={} ipc_us={}",
                                 if bus == 0 {
                                     String::new()
                                 } else {
@@ -459,6 +498,7 @@ pub fn open(
                                 },
                                 snapshot.frames,
                                 snapshot.applied,
+                                snapshot.master.word(),
                                 started.elapsed().as_micros()
                             );
                         }

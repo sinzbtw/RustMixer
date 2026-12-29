@@ -58,6 +58,14 @@ impl Strip {
         (gain <= 1000).then_some(Self(gain))
     }
 
+    /// A stereo output accepts only a saved level and mute flag.
+    pub fn from_master(word: u32) -> Option<Self> {
+        if word & !(GAIN | MUTE) != 0 {
+            return None;
+        }
+        Self::from_word(word)
+    }
+
     pub fn from_word(word: u32) -> Option<Self> {
         let s = Self(word);
         (s.gain() <= 1000 && s.balance().abs() <= 1000).then_some(s)

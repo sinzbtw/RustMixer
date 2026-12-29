@@ -41,7 +41,44 @@ pub enum ClockMode {
     Playback,
 }
 
+#[derive(Clone, Copy)]
+struct Master {
+    current: f32,
+    target: f32,
+    step: f32,
+    remaining: usize,
+}
+
+impl Master {
+    fn set(&mut self, strip: Strip, ramp: usize) {
+        let target = if strip.muted() {
+            0.
+        } else {
+            strip.gain() as f32 / 1000.
+        };
+        if self.target != target {
+            self.target = target;
+            self.step = (target - self.current) / ramp as f32;
+            self.remaining = ramp;
+        }
+    }
+
+    #[inline]
+    fn advance(&mut self) -> f32 {
+        if self.remaining > 0 {
+            self.remaining -= 1;
+            if self.remaining == 0 {
+                self.current = self.target;
+            } else {
+                self.current += self.step;
+            }
+        }
+        self.current
+    }
+}
+
 pub struct Mixer {
+    masters: Vec<Master>,
     ports: Vec<Port>,
     // Bus-major sends share one captured quantum and one compiled summing kernel.
     sends: Vec<SendRamp>,
@@ -109,6 +146,15 @@ impl Mixer {
         Ok(Self {
             ports,
             sends: ramps,
+            masters: vec![
+                Master {
+                    current: 1.,
+                    target: 1.,
+                    step: 0.,
+                    remaining: 0
+                };
+                buses
+            ],
             peaks: vec![0.; buses],
             plan,
             block: vec![0.; inputs * BLOCK],
@@ -189,6 +235,25 @@ impl Mixer {
 
     pub fn input_peak(&self, port: usize) -> f32 {
         self.ports[port].input_peak
+    }
+
+    /// A complete revision contains bus-major sends followed by all masters.
+    pub fn apply_mix(&mut self, levels: &[u32], ramp: usize) -> Result<(), Invalid> {
+        if levels.len() != self.sends.len() + self.masters.len() {
+            return Err(Invalid::Size);
+        }
+        let (sends, masters) = levels.split_at(self.sends.len());
+        if masters
+            .iter()
+            .any(|&word| Strip::from_master(word).is_none())
+        {
+            return Err(Invalid::InvalidGain);
+        }
+        self.apply_strips(sends, ramp)?;
+        for (master, &word) in self.masters.iter_mut().zip(masters) {
+            master.set(Strip::from_master(word).unwrap(), ramp);
+        }
+        Ok(())
     }
 
     /// Validate every bus before publishing any target. Solo gates only its bus.
@@ -357,7 +422,12 @@ impl Mixer {
                     None => Some(bus * STEREO),
                     Some(index) => (bus == index).then_some(0),
                 };
+                let master = &mut self.masters[bus];
                 if !active {
+                    // A muted send row can be re-enabled mid-fade.
+                    for _ in 0..frames.min(master.remaining) {
+                        master.advance();
+                    }
                     if let Some(offset) = offset {
                         for frame in chunk.chunks_exact_mut(stride) {
                             frame[offset..offset + STEREO].fill(0.);
@@ -367,8 +437,9 @@ impl Mixer {
                 }
                 let mixed = self.plan.process(&self.block)?;
                 for (i, frame) in chunk.chunks_exact_mut(stride).enumerate() {
+                    let gain = master.advance();
                     for ch in 0..STEREO {
-                        let sample = clean(mixed[ch * BLOCK + i], &mut self.stats.invalid);
+                        let sample = clean(mixed[ch * BLOCK + i] * gain, &mut self.stats.invalid);
                         self.peaks[bus] = self.peaks[bus].max(sample.abs());
                         self.stats.clipped += u64::from(sample.abs() > 1.);
                         if let Some(offset) = offset {
@@ -701,6 +772,73 @@ mod tests {
         for (i, &pair) in all.as_chunks::<2>().0.iter().enumerate() {
             assert_eq!(pair, [(i % 128) as f32 / 128.; 2]);
         }
+    }
+
+    #[test]
+    fn master_ramp_continues_on_silent_rows_and_survives_unrelated_edits() {
+        let mut mixer = Mixer::with_buses(&[8], 2).unwrap();
+        let mut levels = [0, 0, 1000, 1024 + 500];
+        mixer.apply_mix(&levels, 4).unwrap();
+        let mut next = |levels: &[u32; 4]| {
+            mixer.apply_mix(levels, 4).unwrap();
+            mixer.enqueue(0, Some(&[0.5]), 1, 1).unwrap();
+            let mut pair = [0.; 2];
+            mixer.render_bus(&mut pair, 1).unwrap();
+            pair[0]
+        };
+        assert_eq!(next(&levels), 0.);
+        levels[0] = 500;
+        assert_eq!(next(&levels), 0.);
+        levels[0] = 1000;
+        assert_eq!(next(&levels), 0.);
+        levels[1] = 1000;
+        assert_eq!(next(&levels), 0.);
+        levels[3] = 500;
+        for n in 1..=4 {
+            levels[0] = n;
+            // The send started one frame earlier. Its fade overlaps the master fade.
+            let send = (n + 1).min(4) as f32 / 4.;
+            let master = n as f32 / 8.;
+            assert_eq!(next(&levels), 0.5 * send * master);
+        }
+    }
+
+    #[test]
+    fn masters_follow_summation_before_clipping_and_keep_their_own_ramps() {
+        let mut m = Mixer::with_buses(&[16, 16], 2).unwrap();
+        let mut levels = [1000, 1000, 1000, 1000, 500, 250];
+        m.apply_mix(&levels, 1).unwrap();
+        let feed = |m: &mut Mixer, n| {
+            for port in 0..2 {
+                m.enqueue(port, Some(&[0.75; 16][..n]), 1, n).unwrap();
+            }
+        };
+        feed(&mut m, 1);
+        let mut frame = [0.; 4];
+        m.render_all(&mut frame).unwrap();
+        assert_eq!(frame, [0.75, 0.75, 0.375, 0.375]);
+        assert_eq!(m.bus_peaks(), [0.75, 0.375]);
+        assert_eq!(m.input_peak(1), 0.75);
+        assert_eq!(m.stats.clipped, 0);
+        // Keep pre-fader sends live. An invalid output must reject the whole edit.
+        levels[0] = 1 << 28;
+        levels[5] = 2048;
+        assert!(m.apply_mix(&levels, 1).is_err());
+        feed(&mut m, 1);
+        m.render_all(&mut frame).unwrap();
+        assert_eq!(frame, [0.75, 0.75, 0.375, 0.375]);
+        levels[5] = 1024 + 250;
+        m.apply_mix(&levels, 2).unwrap();
+        feed(&mut m, 2);
+        let mut out = [0.; 4];
+        m.render_bus(&mut out, 1).unwrap();
+        assert_eq!(out, [0.1875, 0.1875, 0., 0.]);
+        assert_eq!(m.stats.peak, 0.75);
+        levels[5] = 250;
+        m.apply_mix(&levels, 2).unwrap();
+        feed(&mut m, 2);
+        m.render_bus(&mut out, 1).unwrap();
+        assert_eq!(out, [0.1875, 0.1875, 0.375, 0.375]);
     }
 
     #[test]

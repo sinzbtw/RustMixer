@@ -165,6 +165,23 @@ Run the [session script](../tools/mixer-session.ps1) as above with two explicit 
 
 The separate 30 s release test `local_aux_service_memory` in [rt_memory.rs](../tests/rt_memory.rs) used two selected loopbacks with both auxiliaries muted. It observed zero allocator operations during the instrumented service interval, 1,439,040 frames, zero losses, p99 26 µs and maximum 77 µs. The offline allocator test edits three buses over 4,096 iterations. [Signal tests](../src/mix.rs) exercise 1, 7, 128 and 129 frame tails, gain ramps, polarity, cancellation, solo isolation, silent lanes after reuse and stereo output selection. A separate single-frame case routes 128 ports across 129 stereo buses. This verifies addressing and signal values. Sustained scaling, resource attribution, nonzero physical output and switching the displayed bus with a pointer or keyboard remain open.
 
+### Bus output controls
+
+Each stereo bus starts with its master at unity. Use **Bus gain** and **Mute** under the meter in the strip or matrix view. Both controls follow the destination selected in that window. To set Aux 2 to 62% while muted, start with two auxiliary destinations and use the running engine PID.
+
+```powershell
+& $engine bus-mute $engineId 2 on
+& $engine bus-gain $engineId 2 620
+& $engine --bus 2 mixer $engineId
+& $engine bus-mute $engineId 2 off
+```
+
+The [engine](../src/engine.rs) copies sends and stereo output controls together into preallocated storage. A concurrent write defers adoption until a complete revision is available. The [mixer](../src/mix.rs) sums sends, applies one smoothed gain to both channels, meters, then clamps each side. This includes pre-fader sends. A mute ramps to silence in 5 ms and preserves the fader. A stored level change while muted takes effect on unmute. Ramps advance on silent buses and survive edits to other destinations. The engine keeps input metering and other mixes active. The [IPC fields](api.md#destination-selection) carry stored targets.
+
+The [session script](../tools/mixer-session.ps1) now checks revision 22. Use two silent virtual loopbacks at 48 kHz and `-AnalysisRate 44100 -SyncClocks`. Two Slint clients both observed applied revision 22. The final trace included 29 matching snapshots per client. Main stayed at 100%, Aux 1 stayed at unity with muted sends and Aux 2 reported 62%. The script changed Aux 2 gain while muted, checked the saved value, unmuted the bus and verified all three destinations after both clients exited. The engine produced 265,923 frames over 6.059 s. Service p99 / max were 197 / 306 µs at a 10 ms period with zero xruns, discontinuities or service overruns. This exercises CLI edits, IPC and Slint state delivery under silence. Pointer, keyboard, accessibility and physical output checks remain open.
+
+The 30 s [local allocation test](../tests/rt_memory.rs) `local_follow_service_memory` used the same input rates, internal rate and three buses. It observed zero heap operations, 1,322,118 graph frames, 14 valid clock pairs and zero drops. Service p99 / max changed from 139 / 207 µs to 141 / 348 µs in this short comparison. The offline allocator test includes changing masters across 4,096 iterations. Numeric DSP tests cover output isolation, mute ramps with simultaneous send edits, saved level restoration, pre-fader sends, overload attenuation before clipping and rejection of invalid edits.
+
 ### Three-bus resource check
 
 A [short local trace](results/stage3-stereo-buses.csv) used the release engine, two explicitly selected silent 48 kHz loopbacks at 500 each, `--analyze --aux --aux` and one visible Slint client attached to Aux 2 with IPC timing enabled. Unmute both inputs on both auxiliaries before measuring. After about four seconds, use [measure.ps1](../tools/measure.ps1) with the two process IDs for 60 seconds. Process names and aggregate counters are the only identifiers in the report. The [report tool](../tools/resource_report.py) computes duration-weighted means.

@@ -38,9 +38,11 @@ Ports are zero-based within the running engine. Use `mixer PID` to read all stri
 Bus zero is Main. At launch each `--aux` adds a muted stereo destination. IDs are zero-based and stable for that engine instance. The CLI accepts `--bus N` before a mixer query or strip command. Status, stop and startup reject that prefix. Bus selection belongs to the request. Two clients can work on different rows without changing each other's destination.
 
 - Kind 17 takes the bus index in word two and zero in word three.
+- Kinds 19 and 20 edit the output after summation. Word two is the destination ID. Word three is the absolute level in 0–1000 for kind 19 or mute in 0–1 for kind 20. Reject other payloads, missing destinations and edits on a silence-only worker. Return the selected extended row. [Master controls](engine.md#bus-output-controls).
+- In an extended reply, optional decimal `master=WORD` immediately precedes the strip list. Bits 0–9 store the level in 0–1000. Bit 10 stores mute. All higher bits are reserved and must be zero. Absence means unmuted at 1000. The legacy status vector keeps its original per-send semantics. Read `mixer PID` for output state.
 - For edits, add 0x100 to a kind from 4 through 16. Word two selects the bus. In word three, bits 16–31 encode the input index and 0–15 carry the original value. Reject an unknown bus, port, field or value before incrementing the shared revision.
 - Each extended reply describes one stereo destination. When several exist, `bus=N buses=COUNT` follows the closing gain bracket before the strips. Missing fields mean Main only. The client checks both the index and count and discards stale responses after a switch. The output peak follows that destination. Input peaks and transport counters belong to the group. The accepted and applied sequence numbers span every destination.
-- A single-bus process preserves the existing reply format. The status command still reports Main. A control reply acknowledges a stored value. The applied revision advances at an audio service boundary and its ramp can still be running.
+- At unity with the output unmuted, a single-bus process preserves the existing reply format. The status command still reports Main. The mixer query includes any non-default master. A control reply acknowledges a stored value. The applied revision advances at an audio service boundary and its ramp can still be running.
 
 ## Input timing
 
