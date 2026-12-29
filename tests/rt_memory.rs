@@ -47,6 +47,31 @@ unsafe impl GlobalAlloc for CountHeap {
 static HEAP: CountHeap = CountHeap;
 
 #[test]
+fn prepared_converters_run_without_heap_traffic() {
+    let mut m = Mixer::with_rates(&[256; 3], 2, &[44100, 47999, 48000], 48000).unwrap();
+    let mut out = [0.; 640];
+    let mut previous = 0;
+    OPERATIONS.with(|slot| {
+        slot.set(Some(0));
+        for i in 0..1000 {
+            m.apply_strips(&[250, 250, 250, 0, 400, i], 240).unwrap();
+            m.enqueue(0, Some(&[0.25; 147]), 1, 147).unwrap();
+            let n = ((i as usize + 1) * 47999).div_ceil(300);
+            let frames = n - previous;
+            m.enqueue(1, Some(&[0.125; 320][..frames * 2]), 2, frames)
+                .unwrap();
+            previous = n;
+            m.enqueue(2, None, 2, 160).unwrap();
+            assert_eq!(m.ready_frames(), 160);
+            m.render_all(&mut out).unwrap();
+            black_box(&out);
+        }
+        assert_eq!(slot.take(), Some(0));
+    });
+    assert_eq!(m.stats.missed + m.stats.discarded, 0);
+}
+
+#[test]
 fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
     let mut mixer = Mixer::with_buses(&[513, 513], 3).unwrap();
     let mono = [0.25; 480];
@@ -99,16 +124,22 @@ fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
 #[test]
 #[ignore = "Requires explicitly selected local loopback endpoints"]
 fn local_wasapi_service_memory() {
-    check_service_memory(1);
+    check_service_memory(1, None);
 }
 
 #[test]
 #[ignore = "Two selected WASAPI loopbacks with two muted auxiliary sends per input"]
 fn local_aux_service_memory() {
-    check_service_memory(3);
+    check_service_memory(3, None);
 }
 
-fn check_service_memory(buses: usize) {
+#[test]
+#[ignore = "Two explicitly selected 48 kHz loopbacks analyzed at 44.1 kHz"]
+fn local_converted_service_memory() {
+    check_service_memory(3, Some(44100));
+}
+
+fn check_service_memory(buses: usize, analysis: Option<u32>) {
     use rustmixer_lab::{
         control::Control,
         engine::{self, Config},
@@ -118,6 +149,9 @@ fn check_service_memory(buses: usize) {
         "30".to_string(),
         "--analyze".to_string(),
     ];
+    if let Some(hz) = analysis {
+        args.extend(["--analysis-rate".to_string(), hz.to_string()]);
+    }
     for _ in 1..buses {
         args.push("--aux".to_string());
     }
@@ -143,6 +177,14 @@ fn check_service_memory(buses: usize) {
     let operations = operations.get();
     println!("heap_operations={operations:?} {stats:?}");
     assert_eq!(operations, Some(0));
+    if let Some(hz) = analysis {
+        assert_eq!(stats.rate, hz);
+        assert_eq!(stats.converter_delay_frames, 31);
+        // Two synchronous sources at 48 kHz. Account for the unmatched packet
+        // at shutdown. Check the actual output count rather than the requested rate.
+        let expected = stats.captured_frames * u64::from(hz) / 96000;
+        assert!(stats.produced_frames.abs_diff(expected) <= u64::from(stats.buffer));
+    }
     assert!(stats.produced_frames > 0 && stats.work_events > 0);
     assert_eq!(
         stats.timeouts + stats.gaps + stats.dropped + stats.missed + stats.service_over_period,

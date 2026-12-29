@@ -35,6 +35,7 @@ pub struct Config {
     pub recover: bool,
     pub buses: usize,
     pub monitor_bus: usize,
+    pub analysis_rate: Option<u32>,
 }
 
 fn invalid(reason: &'static str) -> Error {
@@ -49,9 +50,18 @@ impl Config {
         let mut duration = None;
         let mut recover = false;
         let mut buses = 1;
+        let mut analysis_rate = None;
         let mut monitor_bus = None;
         while let Some(arg) = args.next() {
             match arg {
+                "--analysis-rate" if analysis_rate.is_none() => {
+                    analysis_rate = Some(
+                        args.next()
+                            .and_then(|n| n.parse::<u32>().ok())
+                            .filter(|&hz| crate::resample::supported(hz))
+                            .ok_or("Analysis rate must be 8000..192000 Hz")?,
+                    );
+                }
                 "--capture" | "--loopback" => {
                     let key = args.next().ok_or("Missing endpoint")?.to_owned();
                     let gain = args
@@ -99,6 +109,9 @@ impl Config {
         if matches!(sink, Sink::Silent(_)) != inputs.is_empty() {
             return Err("Silence requires no sources. Analysis and monitoring require sources.");
         }
+        if analysis_rate.is_some() && !matches!(sink, Sink::Meter) {
+            return Err("Use --analysis-rate only with --analyze");
+        }
         if let Some(index) = monitor_bus
             && (!matches!(sink, Sink::Playback(_)) || index >= buses)
         {
@@ -117,6 +130,7 @@ impl Config {
             sink,
             recover,
             buses,
+            analysis_rate,
             monitor_bus: monitor_bus.unwrap_or(0),
             duration: duration.ok_or("Supply --seconds N")?,
         })
@@ -141,6 +155,7 @@ pub struct Stats {
     pub work_events: u64,
     pub mmcss: bool,
     pub rate: u32,
+    pub converter_delay_frames: usize,
     pub period_us: i64,
     pub buffer: u32,
     pub reopen_attempts: u64,
@@ -182,6 +197,7 @@ struct Group {
     sources: Vec<Binding>,
     output: Option<Binding>,
     monitor_bus: usize,
+    analysis_rate: Option<u32>,
     deadline: Instant,
 }
 
@@ -207,6 +223,7 @@ impl Group {
             sources,
             output,
             monitor_bus: config.monitor_bus,
+            analysis_rate: config.analysis_rate,
             deadline: Instant::now() + config.duration,
         })
     }
@@ -334,6 +351,8 @@ impl Session {
         let produced_before = stats.produced_frames;
         stats.buffer = 0;
         stats.rate = 0;
+        stats.converter_delay_frames = 0;
+        let mut rates = Vec::new();
         let mut sources = Vec::new();
         let mut capacity = Vec::new();
         let mut events = Vec::new();
@@ -361,15 +380,25 @@ impl Session {
                 return Err(invalid("This path supports mono and stereo"));
             }
             if stats.rate == 0 {
-                stats.rate = client.stream.rate;
+                stats.rate = group.analysis_rate.unwrap_or(client.stream.rate);
                 stats.period_us = client.stream.period_100ns / 10;
                 stats.buffer = client.stream.frames;
             }
-            if client.stream.rate != stats.rate {
-                return Err(invalid("Different clock rates require ASRC"));
+            let rate = client.stream.rate;
+            if rate == 0 || stats.rate == 0 {
+                return Err(invalid("Invalid source clock"));
             }
-            largest = largest.max(client.stream.frames as usize);
-            capacity.push((client.stream.frames as usize + stats.buffer as usize) * 2);
+            let converted =
+                (u64::from(client.stream.frames) * u64::from(stats.rate)).div_ceil(u64::from(rate));
+            let frames =
+                usize::try_from(converted).map_err(|_| invalid("Source block too large"))?;
+            let size = frames
+                .checked_add(stats.buffer as usize)
+                .and_then(|n| n.checked_mul(2))
+                .ok_or_else(|| invalid("Input queue too large"))?;
+            largest = largest.max(frames);
+            rates.push(rate);
+            capacity.push(size);
             events.push(client.stream.event());
             sources.push(Inlet { client, packets: 0 });
         }
@@ -377,11 +406,12 @@ impl Session {
             None
         } else {
             Some(
-                Mixer::with_buses(&capacity, control.bus_peaks.len())
+                Mixer::with_rates(&capacity, control.bus_peaks.len(), &rates, stats.rate)
                     .map_err(|_| invalid("Invalid stereo plan"))?,
             )
         };
         let mut scratch = vec![0.; 2 * largest];
+        stats.converter_delay_frames = mix.as_ref().map_or(0, |m| m.conversion_delay);
         let mut levels = vec![0; sources.len() * control.bus_peaks.len()];
         let mut applied = None;
         let ramp = (stats.rate as usize / 200).max(1);
@@ -430,6 +460,7 @@ impl Session {
                                     != 0
                             {
                                 stats.gaps += 1;
+                                mixer.discontinuity(i);
                             }
                             source.packets += 1;
                             stats.capture_packets += 1;
@@ -542,6 +573,17 @@ mod tests {
         assert!(!saved.matches(false, "explicit-id"));
         assert!(!saved.matches(true, "OTHER-id"));
         let args = "--loopback left 600 --analyze --seconds 5";
+        assert_eq!(parse(args).unwrap().analysis_rate, None);
+        assert_eq!(
+            parse(&format!("{args} --analysis-rate 44100"))
+                .unwrap()
+                .analysis_rate,
+            Some(44100)
+        );
+        for extra in ["0", "7999", "192001", "44100 --analysis-rate 96000"] {
+            assert!(parse(&format!("{args} --analysis-rate {extra}")).is_err());
+        }
+        assert!(parse("--capture A 500 --monitor-to B --seconds 2 --analysis-rate 44100").is_err());
         assert!(!parse(args).unwrap().recover);
         assert!(parse(&format!("{args} --recover")).unwrap().recover);
         assert_eq!(

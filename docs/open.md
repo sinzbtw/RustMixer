@@ -15,6 +15,7 @@ The [plan](plan.md) tracks parallel engine, driver, routing and mixer work. Full
 | [00.05 Clocks](issues/00.05.md) | Both physical outputs busy. The virtual path cannot demonstrate independence | One hour on two free physical clocks with and without queue-fill control, ppm, artifacts and drop statistics |
 | [00.06 Shared](issues/00.06.md) | The 48 kHz input is near the floor. One format available. USB and onboard outputs busy | Authorized 44.1/48/96 rig, active source, removal and return, physical render, sleep, restart, ETW and hour-long measurements |
 | [01.02 Physical mix](issues/01.02.md) | Separate measurements without audible monitoring are permitted | Rig with isolated output and agreed wiring. Verify amplitude, two sources, end-to-end latency and stability |
+| [03.02 Clock drift](issues/03.02.md) | Fixed conversion passes [offline and local analysis checks](rate-conversion.md). Two virtual loopbacks cannot establish independent physical clock stability | Log device positions and queue depth with bounded ratio correction on two separate input clocks, then evaluate the one-hour result |
 | [04.01 Slint](issues/04.01.md) | Stack chosen. One DPI configuration and limited real sources available | Scale the physical workload, GPU, p99 Present and input, HiDPI and keyboard. Separate license audit before distribution |
 
 See [engine status](engine.md) for stage 1 questions and subsequent tests. Complete licensing and compatibility checks before distribution. Public release requires separate consent.

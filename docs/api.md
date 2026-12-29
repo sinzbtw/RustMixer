@@ -8,6 +8,8 @@
 - win32-lab and slint-lab accept --seconds=N, --tray and --inspector. Timed runs report time to the first ready call, poll count, p95 intervals in µs, readings above −60 dB, peak WS and final PrivateUsage in bytes. Zero polls means no p95 sample.
 - graph-cost benchmarks numerical arrays. Plan::compile takes input count, bus count, block length and directed sends. Indices start at zero with inputs first. Plan::process takes exactly inputs × frames f32 samples and returns a buses × frames slice valid until the next call. Invalid lengths fail before state changes.
 
+With `--analyze`, use `--analysis-rate HZ` once to choose the analysis rate from 8,000 through 192,000 Hz. The default follows the first input. Monitoring follows the selected render endpoint. Capture counters count native input frames. Output frame counts, gain ramps and filter delay use the bus rate. [Timing and limits](rate-conversion.md).
+
 ## Stage 1 local IPC
 
 The server opens a local RustMixer.v1.PID named pipe with a DACL for the current logon SID and PIPE_REJECT_REMOTE_CLIENTS. It requests the first instance. The client compares the PID with the pipe owner and opens without permitting impersonation. One request per connection. Exchanges have a bounded timeout. Never send PCM, configurations, credentials or personal information.

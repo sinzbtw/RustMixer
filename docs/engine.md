@@ -6,9 +6,13 @@ Tasks [01.01](issues/01.01.md), [01.02](issues/01.02.md) and [01.03](issues/01.0
 
 - Specify --seconds 1…86400. For each source supply --capture or --loopback, a selector and a gain in thousandths from 0 to 1000. Each input receives a separate port in argument order. A linear ramp lasts 5 ms.
 - --analyze sends the processed mix to the meters. --silence-to takes one destination, continuously submits WASAPI SILENT and prohibits capture ports. Listening requires explicit --monitor-to with a destination ID. Live monitoring was not performed on the working setup.
-- Shared event-driven mode uses one rate per group and f32. Duplicate mono to both sides. Preserve stereo separation and clamp the final stereo output to [−1,1]. Counters distinguish clipping, driver discontinuities, timeouts, losses, empty render, p99 and maximum service time per event. Microsecond p99 saturates at 4096. Read status from atomic counters. PCM stays in memory.
+- Shared event-driven mode converts each source to the common f32 mix rate. Duplicate mono to both sides. Preserve stereo separation and clamp the final stereo output to [−1,1]. Counters distinguish clipping, driver discontinuities, timeouts, losses, empty render, p99 and maximum service time per event. Microsecond p99 saturates at 4096. Read status from atomic counters. PCM stays in memory.
 - Prepare the dynamic SendLevel matrix, plan, bounded queues and scratch space before start. The summing kernel handles up to 128 frames per block and tails of any length, preserving frame count and rate. This is the internal computation quantum. The device keeps the current Windows period. A worker serves one Windows event group. The wait API supports up to 64 handles. A multi-group plan for different clock domains remains mandatory.
 - WASAPI output takes as many frames as render space permits. Internal analysis uses the intersection of the queues. A starved input limits output to the common portion. Extended loss of the second stream needs liveness handling and ASRC. Overflow detection and counters remain.
+
+## Nominal rate conversion
+
+When rates differ, the engine converts captured frames before the input queues. It aligns filter delay on all lanes. Set `--analysis-rate HZ` with `--analyze` for a specific analysis rate. Monitoring follows the chosen render device. The [converter measurements](rate-conversion.md) include frame counts, signal response, CPU service times and the limits of fixed-ratio conversion. Independent clock drift still needs adaptive control.
 
 ## Reconnection
 

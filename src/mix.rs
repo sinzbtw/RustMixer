@@ -1,5 +1,6 @@
 //! Stage 1 bounded, single-thread FIFOs for the shared WASAPI event loop.
 use crate::graph::{Invalid, Plan, SendLevel};
+use crate::resample::{Converter, common_delay};
 use crate::strip::Strip;
 use std::collections::VecDeque;
 
@@ -9,6 +10,7 @@ pub const STEREO: usize = 2;
 struct Port {
     fifo: VecDeque<[f32; 2]>,
     capacity: usize,
+    converter: Converter,
     samples: [[f32; STEREO]; BLOCK],
     input_peak: f32,
     running: bool,
@@ -38,6 +40,7 @@ pub struct Mixer {
     peaks: Vec<f32>,
     plan: Plan,
     block: Vec<f32>,
+    pub conversion_delay: usize,
     pub stats: Metrics,
 }
 
@@ -89,6 +92,7 @@ impl Mixer {
             ports.push(Port {
                 fifo,
                 capacity,
+                converter: Converter::Direct,
                 samples: [[0.; STEREO]; BLOCK],
                 input_peak: 0.,
                 running: false,
@@ -100,9 +104,36 @@ impl Mixer {
             peaks: vec![0.; buses],
             plan,
             block: vec![0.; inputs * BLOCK],
+            conversion_delay: 0,
             stats: Metrics::default(),
         })
     }
+    /// Capacities are in output frames. Coefficients and history stay off the worker's heap.
+    pub fn with_rates(
+        capacities: &[usize],
+        buses: usize,
+        rates: &[u32],
+        target: u32,
+    ) -> Result<Self, Invalid> {
+        if capacities.len() != rates.len() {
+            return Err(Invalid::Size);
+        }
+        let delay = common_delay(rates, target)?;
+        let mut mixer = Self::with_buses(capacities, buses)?;
+        for (port, &rate) in mixer.ports.iter_mut().zip(rates) {
+            port.converter = Converter::prepare(rate, target, delay);
+        }
+        mixer.conversion_delay = delay;
+        Ok(mixer)
+    }
+
+    pub(crate) fn discontinuity(&mut self, index: usize) {
+        let port = &mut self.ports[index];
+        port.converter.reset();
+        self.stats.discarded += port.fifo.len() as u64;
+        port.fifo.clear();
+    }
+
     pub fn queued(&self, index: usize) -> usize {
         self.ports[index].fifo.len()
     }
@@ -185,11 +216,13 @@ impl Mixer {
             } else {
                 [0.; 2]
             };
-            if port.fifo.len() == port.capacity {
-                port.fifo.pop_front();
-                self.stats.discarded += 1;
-            }
-            port.fifo.push_back(frame);
+            port.converter.push(frame, |converted| {
+                if port.fifo.len() == port.capacity {
+                    port.fifo.pop_front();
+                    self.stats.discarded += 1;
+                }
+                port.fifo.push_back(converted);
+            });
         }
         Ok(())
     }
@@ -480,6 +513,63 @@ mod tests {
         let mut out = [0.; 4];
         mixer.render(&mut out).unwrap();
         assert_eq!(out, [0.25, 0., 0.5, 0.]);
+    }
+
+    #[test]
+    fn mixed_clocks_align_and_cancel_across_unequal_packet_boundaries() {
+        use std::f64::consts::TAU;
+        let mut mixer = Mixer::with_rates(&[512, 512], 2, &[44100, 48000], 48000).unwrap();
+        let polarity = Strip::new(1000)
+            .unwrap()
+            .edit(crate::strip::Edit::Invert(true))
+            .unwrap();
+        mixer
+            .apply_strips(&[1000, polarity.word(), 0, 1000], 1)
+            .unwrap();
+        let delay = mixer.conversion_delay;
+        assert_eq!(delay, 34);
+        let mono = |rate: usize| {
+            (0..rate / 20)
+                .map(|n| (2000. * TAU * n as f64 / rate as f64).sin() as f32 * 0.5)
+                .collect::<Vec<_>>()
+        };
+        let source = mono(44100);
+        let reference = mono(48000);
+        for (packet, same) in source
+            .as_chunks::<147>()
+            .0
+            .iter()
+            .zip(reference.as_chunks::<160>().0)
+        {
+            mixer.enqueue(0, Some(&packet[..1]), 1, 1).unwrap();
+            mixer.enqueue(0, Some(&packet[1..]), 1, 146).unwrap();
+            mixer.enqueue(1, Some(same), 1, 160).unwrap();
+            assert_eq!(mixer.ready_frames(), 160);
+            let mut dest = [0.; 640];
+            mixer.render_all(&mut dest).unwrap();
+            for (i, frame) in dest
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .enumerate()
+                .skip(2 * delay + 2)
+            {
+                assert!(frame[0].abs() < 0.00015);
+                assert_eq!(frame[0], frame[1]);
+                assert_eq!(frame[2], same[i - delay]);
+                assert_eq!(frame[3], same[i - delay]);
+            }
+        }
+        assert_eq!(mixer.stats.missed + mixer.stats.discarded, 0);
+        mixer.enqueue(0, Some(&[0.25; 147]), 1, 147).unwrap();
+        mixer.discontinuity(0);
+        assert_eq!(mixer.queued(0), 0);
+        assert_eq!(mixer.stats.discarded, 160);
+        mixer.enqueue(0, None, 1, 147).unwrap();
+        mixer.enqueue(1, None, 1, 160).unwrap();
+        mixer.render(&mut [0.; 320]).unwrap();
+        assert_eq!(mixer.input_peak(0), 0.);
+        assert!(Mixer::with_rates(&[512], 1, &[44100, 48000], 48000).is_err());
     }
 
     #[test]
