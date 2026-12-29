@@ -195,8 +195,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.next().as_deref() == Some("--engine") {
         let pid = args.next().ok_or("Expected engine PID")?.parse::<u32>()?;
         let mut seconds = None;
+        let mut bus = None;
         for arg in args {
             if arg == "--trace-ipc" {
+                continue;
+            }
+            if let Some(index) = arg.strip_prefix("--bus=") {
+                if bus.is_some() {
+                    return Err("Repeated bus index".into());
+                }
+                bus = Some(index.parse::<u32>()?);
                 continue;
             }
             if seconds.is_some() {
@@ -209,7 +217,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     .clamp(1, 86400),
             );
         }
-        return remote::open(pid, seconds);
+        return remote::open(pid, seconds, bus.unwrap_or(0));
     }
     let topology = rustmixer_lab::endpoints::Watch::subscribe()?;
     let mut lab = Lab::open(start)?;

@@ -9,12 +9,17 @@ pub const STEREO: usize = 2;
 struct Port {
     fifo: VecDeque<[f32; 2]>,
     capacity: usize,
+    samples: [[f32; STEREO]; BLOCK],
+    input_peak: f32,
+    running: bool,
+}
+
+#[derive(Default, Clone)]
+struct SendRamp {
     current: [f32; 4],
     target: [f32; 4],
     ramp: usize,
     step: [f32; 4],
-    input_peak: f32,
-    running: bool,
 }
 
 #[derive(Default, Debug, PartialEq, Clone, Copy)]
@@ -28,6 +33,9 @@ pub struct Metrics {
 
 pub struct Mixer {
     ports: Vec<Port>,
+    // Bus-major sends share one captured quantum and one compiled summing kernel.
+    sends: Vec<SendRamp>,
+    peaks: Vec<f32>,
     plan: Plan,
     block: Vec<f32>,
     pub stats: Metrics,
@@ -53,9 +61,17 @@ impl Mixer {
 
     /// Compile one stereo bus. Each source has two independent planar sends.
     pub fn prepare(capacities: &[usize]) -> Result<Self, Invalid> {
-        if capacities.is_empty() || capacities.contains(&0) {
+        Self::with_buses(capacities, 1)
+    }
+
+    pub fn with_buses(capacities: &[usize], buses: usize) -> Result<Self, Invalid> {
+        if buses == 0 || capacities.is_empty() || capacities.contains(&0) {
             return Err(Invalid::InvalidPort);
         }
+        let count = capacities.len().checked_mul(buses).ok_or(Invalid::Size)?;
+        let mut ramps = Vec::new();
+        ramps.try_reserve_exact(count).map_err(|_| Invalid::Size)?;
+        ramps.resize(count, SendRamp::default());
         let inputs = capacities.len().checked_mul(STEREO).ok_or(Invalid::Size)?;
         let sends: Vec<_> = (0..inputs)
             .map(|i| SendLevel {
@@ -73,16 +89,15 @@ impl Mixer {
             ports.push(Port {
                 fifo,
                 capacity,
-                current: [0.; 4],
-                target: [0.; 4],
-                ramp: 0,
-                step: [0.; 4],
+                samples: [[0.; STEREO]; BLOCK],
                 input_peak: 0.,
                 running: false,
             });
         }
         Ok(Self {
             ports,
+            sends: ramps,
+            peaks: vec![0.; buses],
             plan,
             block: vec![0.; inputs * BLOCK],
             stats: Metrics::default(),
@@ -96,6 +111,9 @@ impl Mixer {
         if !gain.is_finite() || !(0.0..=1.).contains(&gain) || transition == 0 {
             return Err(Invalid::InvalidGain);
         }
+        if index >= self.ports.len() {
+            return Err(Invalid::InvalidPort);
+        }
         self.set_matrix(index, [gain, 0., 0., gain], transition)
     }
 
@@ -103,21 +121,27 @@ impl Mixer {
         self.ports[port].input_peak
     }
 
-    /// The complete revision arrives in preallocated scratch. Derive solo once
-    /// for the whole mix, then ramp every changed send from its current value.
+    /// Validate every bus before publishing any target. Solo gates only its bus.
     pub fn apply_strips(&mut self, levels: &[u32], ramp: usize) -> Result<(), Invalid> {
-        if levels.len() != self.ports.len() || ramp == 0 {
+        if levels.len() != self.sends.len() || ramp == 0 {
             return Err(Invalid::Size);
         }
-        let mut any_solo = false;
-        for &word in levels {
-            any_solo |= Strip::from_word(word).ok_or(Invalid::InvalidGain)?.solo();
+        if levels.iter().any(|&word| Strip::from_word(word).is_none()) {
+            return Err(Invalid::InvalidGain);
         }
-        for (i, &word) in levels.iter().enumerate() {
-            let state = Strip::from_word(word).ok_or(Invalid::InvalidGain)?;
-            self.set_matrix(i, state.coefficients(any_solo), ramp)?;
+        let width = self.ports.len();
+        for (bus, words) in levels.chunks_exact(width).enumerate() {
+            let any_solo = words.iter().any(|&w| Strip::from_word(w).unwrap().solo());
+            for (port, &word) in words.iter().enumerate() {
+                let state = Strip::from_word(word).unwrap();
+                self.set_matrix(bus * width + port, state.coefficients(any_solo), ramp)?;
+            }
         }
         Ok(())
+    }
+
+    pub fn bus_peaks(&self) -> &[f32] {
+        &self.peaks
     }
 
     fn set_matrix(
@@ -126,7 +150,7 @@ impl Mixer {
         target: [f32; 4],
         transition: usize,
     ) -> Result<(), Invalid> {
-        let p = self.ports.get_mut(index).ok_or(Invalid::InvalidPort)?;
+        let p = self.sends.get_mut(index).ok_or(Invalid::InvalidPort)?;
         if target != p.target {
             p.target = target;
             p.ramp = transition;
@@ -172,22 +196,44 @@ impl Mixer {
 
     /// Render complete frames. Partial quanta are mixed without rounding the stream up.
     pub fn render(&mut self, destination: &mut [f32]) -> Result<(), Invalid> {
-        if !destination.len().is_multiple_of(STEREO) {
+        self.render_bus(destination, 0)
+    }
+
+    /// Select one output without advancing input queues a second time.
+    pub fn render_bus(&mut self, destination: &mut [f32], bus: usize) -> Result<(), Invalid> {
+        if bus >= self.peaks.len() {
+            return Err(Invalid::InvalidPort);
+        }
+        self.render_interleaved(destination, Some(bus))
+    }
+
+    /// Interleave all buses by frame (main L/R, aux 1 L/R, ...).
+    pub fn render_all(&mut self, destination: &mut [f32]) -> Result<(), Invalid> {
+        self.render_interleaved(destination, None)
+    }
+
+    fn render_interleaved(
+        &mut self,
+        destination: &mut [f32],
+        selected: Option<usize>,
+    ) -> Result<(), Invalid> {
+        let stride = if selected.is_some() {
+            STEREO
+        } else {
+            self.peaks.len() * STEREO
+        };
+        if !destination.len().is_multiple_of(stride) {
             return Err(Invalid::Size);
         }
         self.stats.peak = 0.;
+        self.peaks.fill(0.);
         for port in &mut self.ports {
             port.input_peak = 0.;
         }
-        for chunk in destination.chunks_mut(BLOCK * STEREO) {
-            let frames = chunk.len() / STEREO;
-            for (index, p) in self.ports.iter_mut().enumerate() {
-                let start = index * STEREO * BLOCK;
-                let lanes = &mut self.block[start..start + STEREO * BLOCK];
-                if frames != BLOCK {
-                    lanes.fill(0.);
-                }
-                for i in 0..frames {
+        for chunk in destination.chunks_mut(BLOCK * stride) {
+            let frames = chunk.len() / stride;
+            for p in &mut self.ports {
+                for sample in &mut p.samples[..frames] {
                     let [l, r] = match p.fifo.pop_front() {
                         Some(pair) => {
                             p.running = true;
@@ -201,31 +247,68 @@ impl Mixer {
                         }
                     };
                     p.input_peak = p.input_peak.max(l.abs()).max(r.abs());
-                    if p.ramp != 0 {
-                        p.ramp -= 1;
-                        if p.ramp == 0 {
-                            p.current = p.target;
-                        } else {
-                            for (current, step) in p.current.iter_mut().zip(p.step) {
-                                *current += step;
+                    *sample = [l, r];
+                }
+            }
+            for (bus, sends) in self.sends.chunks_exact_mut(self.ports.len()).enumerate() {
+                let mut active = false;
+                for ((port, send), lanes) in self
+                    .ports
+                    .iter()
+                    .zip(sends)
+                    .zip(self.block.as_chunks_mut::<{ STEREO * BLOCK }>().0)
+                {
+                    if send.ramp == 0 && send.current == [0.; 4] {
+                        continue;
+                    }
+                    active = true;
+                    if frames < BLOCK {
+                        lanes.fill(0.);
+                    }
+                    for (i, &[l, r]) in port.samples[..frames].iter().enumerate() {
+                        if send.ramp != 0 {
+                            send.ramp -= 1;
+                            if send.ramp == 0 {
+                                send.current = send.target;
+                            } else {
+                                for (current, step) in send.current.iter_mut().zip(send.step) {
+                                    *current += step;
+                                }
                             }
                         }
+                        let [ll, rl, lr, rr] = send.current;
+                        lanes[i] = l * ll + r * rl;
+                        lanes[BLOCK + i] = l * lr + r * rr;
                     }
-                    let [ll, rl, lr, rr] = p.current;
-                    lanes[i] = l * ll + r * rl;
-                    lanes[BLOCK + i] = l * lr + r * rr;
                 }
-            }
-            let mixed = self.plan.process(&self.block)?;
-            for (i, pair) in chunk.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                for ch in 0..2 {
-                    let sample = clean(mixed[ch * BLOCK + i], &mut self.stats.invalid);
-                    self.stats.peak = self.stats.peak.max(sample.abs());
-                    self.stats.clipped += u64::from(sample.abs() > 1.);
-                    pair[ch] = sample.clamp(-1., 1.);
+                let offset = match selected {
+                    None => Some(bus * STEREO),
+                    Some(index) => (bus == index).then_some(0),
+                };
+                if !active {
+                    if let Some(offset) = offset {
+                        for frame in chunk.chunks_exact_mut(stride) {
+                            frame[offset..offset + STEREO].fill(0.);
+                        }
+                    }
+                    continue;
                 }
+                let mixed = self.plan.process(&self.block)?;
+                for (i, frame) in chunk.chunks_exact_mut(stride).enumerate() {
+                    for ch in 0..STEREO {
+                        let sample = clean(mixed[ch * BLOCK + i], &mut self.stats.invalid);
+                        self.peaks[bus] = self.peaks[bus].max(sample.abs());
+                        self.stats.clipped += u64::from(sample.abs() > 1.);
+                        if let Some(offset) = offset {
+                            frame[offset + ch] = sample.clamp(-1., 1.);
+                        }
+                    }
+                }
+                // Inactive lanes must start silent when the next bus reuses the plan.
+                self.block.fill(0.);
             }
         }
+        self.stats.peak = self.peaks[0];
         Ok(())
     }
 }
@@ -397,6 +480,74 @@ mod tests {
         let mut out = [0.; 4];
         mixer.render(&mut out).unwrap();
         assert_eq!(out, [0.25, 0., 0.5, 0.]);
+    }
+
+    #[test]
+    fn sparse_bus_assignments_cross_the_previous_single_destination_boundary() {
+        let mut mixer = Mixer::with_buses(&[1; 128], 129).unwrap();
+        let mut sends = vec![0; 128 * 129];
+        for bus in 0..129 {
+            sends[bus * 128 + bus % 128] = 1000;
+        }
+        mixer.apply_strips(&sends, 1).unwrap();
+        for port in 0..128 {
+            mixer
+                .enqueue(port, Some(&[port as f32 / 128.]), 1, 1)
+                .unwrap();
+        }
+        let mut all = [0.; 129 * 2];
+        mixer.render_all(&mut all).unwrap();
+        for (i, &pair) in all.as_chunks::<2>().0.iter().enumerate() {
+            assert_eq!(pair, [(i % 128) as f32 / 128.; 2]);
+        }
+    }
+
+    #[test]
+    fn buses_share_frames_but_keep_independent_sends_solos_and_meters() {
+        use crate::strip::Edit::*;
+        assert!(Mixer::with_buses(&[2], 0).is_err());
+        assert!(Mixer::with_buses(&[2, 2], usize::MAX).is_err());
+        let mut mixer = Mixer::with_buses(&[129, 129], 4).unwrap();
+        let solo = Strip::new(500).unwrap().edit(Solo(true)).unwrap().word();
+        let flipped = Strip::new(1000).unwrap().edit(Invert(true)).unwrap().word();
+        let levels = [solo, 1000, 0, flipped, 0, 0, 500, 1000];
+        mixer.apply_strips(&levels, 1).unwrap();
+        assert!(mixer.apply_strips(&[0, 0, 0, 0, 0, 0, 0, 1001], 1).is_err());
+        assert!(mixer.apply_strips(&[0, 0], 1).is_err());
+        for count in [129, 1, 128, 7] {
+            mixer
+                .enqueue(0, Some(&[0.5; 129][..count]), 1, count)
+                .unwrap();
+            mixer
+                .enqueue(1, Some(&[0.125, -0.25].repeat(count)), 2, count)
+                .unwrap();
+            assert!(mixer.render_all(&mut [0.; 6]).is_err());
+            assert_eq!(mixer.ready_frames(), count);
+            let mut out = vec![99.; count * 8];
+            mixer.render_all(&mut out).unwrap();
+            for &frame in out.as_chunks::<8>().0 {
+                assert_eq!(frame, [0.25, 0.25, -0.125, 0.25, 0., 0., 0.375, 0.]);
+            }
+            assert_eq!(mixer.bus_peaks(), [0.25, 0.25, 0., 0.375]);
+            assert_eq!(mixer.stats.peak, 0.25);
+            assert_eq!(mixer.ready_frames(), 0);
+        }
+        mixer.apply_strips(&[0, 0, 1000, 0, 0, 0, 0, 0], 2).unwrap();
+        mixer.enqueue(0, Some(&[0.5; 2]), 1, 2).unwrap();
+        mixer.enqueue(1, None, 1, 2).unwrap();
+        let mut main = [99.; 4];
+        mixer.render(&mut main).unwrap();
+        assert_eq!(main, [0.125, 0.125, 0., 0.]);
+        assert_eq!(mixer.bus_peaks()[1], 0.5);
+        mixer.enqueue(0, Some(&[0.75]), 1, 1).unwrap();
+        mixer.enqueue(1, None, 1, 1).unwrap();
+        assert!(mixer.render_bus(&mut [0.; 2], 4).is_err());
+        assert_eq!(mixer.ready_frames(), 1);
+        let mut aux = [99.; 2];
+        mixer.render_bus(&mut aux, 1).unwrap();
+        assert_eq!(aux, [0.75, 0.75]);
+        assert_eq!(mixer.bus_peaks(), [0., 0.75, 0., 0.]);
+        assert_eq!(mixer.stats.missed, 0);
     }
 
     #[test]

@@ -15,11 +15,13 @@ $ui="$root/target/release/slint-lab.exe"
 $folder="$root/measurements/$Run"
 if (Test-Path -LiteralPath $folder){throw 'Use a fresh case name'}
 [void][IO.Directory]::CreateDirectory($folder)
-$arguments=@('--seconds',45,'--analyze')
+$arguments=@('--seconds',45,'--analyze','--aux','--aux')
 foreach($endpoint in $Loopback){$arguments+=@('--loopback',('"'+$endpoint+'"'),'500')}
 $server=Start-Process $engine -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput "$folder/engine.txt"
-function Read-Mixer {
-    $raw=& $engine mixer $server.Id
+function Read-Mixer([int]$Bus=0) {
+    $raw=& $engine --bus $Bus mixer $server.Id
+    if($LASTEXITCODE -ne 0 -or !$raw.Contains(" bus=$Bus buses=3 strips=[")){throw "Wrong bus $Bus"}
+    $raw=$raw.Replace(" bus=$Bus buses=3 strips=["," strips=[")
     if($LASTEXITCODE -ne 0 -or $raw -notmatch '^frames=(\d+) .*xruns=0 discontinuities=0 revision=(\d+) applied=(\d+) gains_permille=\[(\d+), (\d+)\] strips=\[([0-9a-f]+):[0-9a-f]+, ([0-9a-f]+):[0-9a-f]+\]$'){
         throw 'Invalid or interrupted mix'
     }
@@ -34,9 +36,14 @@ function Set-Strip([string]$Action,[int]$Port,[string[]]$Values){
 try {
     Start-Sleep -Milliseconds 650
     $start=Read-Mixer
+    $aux=Read-Mixer 2
+    if($aux.StripA -ne 1524 -or $aux.StripB -ne 1524){throw 'Auxiliary sends must start muted'}
     $trace="$folder/ui.txt"
     $client=Start-Process $ui -PassThru -NoNewWindow -ArgumentList @('--engine',$server.Id,'--seconds=5','--trace-ipc') -RedirectStandardOutput $trace
+    $secondClient=$null
+    $auxLog="$folder/aux.txt"
     try {
+        $secondClient=Start-Process $ui -PassThru -NoNewWindow -ArgumentList @('--engine',$server.Id,'--bus=2','--seconds=5','--trace-ipc') -RedirectStandardOutput $auxLog
         Start-Sleep -Milliseconds 950
         Set-Strip mute 0 on
         Set-Strip gain 0 750
@@ -61,17 +68,34 @@ try {
         Set-Strip balance 1 0
         Set-Strip invert 1 off
         Set-Strip route 1 @('rl','off')
+        $null=& $engine --bus 2 gain $server.Id 0 325
+        if($LASTEXITCODE){throw 'Aux gain failed'}
+        $null=& $engine --bus 2 mute $server.Id 0 off
+        if($LASTEXITCODE){throw 'Aux unmute failed'}
+        $null=& $engine --bus 2 solo $server.Id 0 on
+        if($LASTEXITCODE){throw 'Aux solo failed'}
+        $null=& $engine --bus 2 tap $server.Id 0 rr pre
+        if($LASTEXITCODE){throw 'Aux tap failed'}
+        if(!$secondClient.WaitForExit(8500) -or $secondClient.ExitCode){throw 'Aux client failed'}
         if(!$client.WaitForExit(8500) -or $client.ExitCode){throw 'Slint client failed'}
     }finally{
+        if($secondClient -and !$secondClient.HasExited){$secondClient.Kill()}
         if(!$client.HasExited){$client.Kill()}
     }
-    $received=@(Get-Content $trace | Where-Object {$_ -match '^engine_frames=\d+ applied=15 ipc_us=\d+$'})
+    $received=@(Get-Content $trace | Where-Object {$_ -match '^engine_frames=\d+ applied=19 ipc_us=\d+$'})
+    $auxReceived=@(Get-Content $auxLog | Where-Object {$_ -match '^bus=2 engine_frames=\d+ applied=19 ipc_us=\d+$'})
+    $other=Read-Mixer 1
+    $aux=Read-Mixer 2
+    if(!$auxReceived.Count -or $other.StripA -ne 1524 -or $other.StripB -ne 1524 -or
+        $aux.StripA -ne (2147483648L + 2048 + 325) -or $aux.StripB -ne 1524 -or $aux.Applied -ne 19){
+        throw 'Bus state or acknowledgement mismatch'
+    }
     $end=Read-Mixer
     if (!$received.Count -or $end.Frames -le $during.Frames -or $during.Frames -le $start.Frames -or
-        $end.Applied -ne 15 -or $end.Revision -ne 15 -or $end.StripA -ne 750 -or $end.StripB -ne 500) {
+        $end.Applied -ne 19 -or $end.Revision -ne 19 -or $end.StripA -ne 750 -or $end.StripB -ne 500) {
         throw 'Missing confirmed state after client exit'
     }
-    "frames=$($end.Frames) revision=$($end.Applied) ack_samples=$($received.Count) gains=$($end.First),$($end.Second)"
+    "frames=$($end.Frames) revision=$($end.Applied) main_samples=$($received.Count) aux_samples=$($auxReceived.Count) gains=$($end.First),$($end.Second)"
 } finally {
     if(!$server.HasExited){$null=& $engine stop $server.Id}
     if(!$server.WaitForExit(4000)){throw 'Test engine did not exit'}

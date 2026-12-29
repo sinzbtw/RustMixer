@@ -31,6 +31,15 @@ The extended reply reports saved gains and appends `strips=[word:peak, ...]` in 
 
 Ports are zero-based within the running engine. Use `mixer PID` to read all strip flags. The extended replies preserve the fader while muted or excluded by solo. Controls carry absolute values. Changing one route preserves the other sends. Use `tap PID PORT ll|rl|lr|rr pre|post` to select a tap independently of the route state. Status and gain keep their existing wire shape. Revisions acknowledge targets, and the DSP smooths the change separately. Peak samples are instantaneous and independent of control revisions. The IPC payload contains no device names or PCM.
 
+## Destination selection
+
+Bus zero is Main. At launch each `--aux` adds a muted stereo destination. IDs are zero-based and stable for that engine instance. The CLI accepts `--bus N` before a mixer query or strip command. Status, stop and startup reject that prefix. Bus selection belongs to the request. Two clients can work on different rows without changing each other's destination.
+
+- Kind 17 takes the bus index in word two and zero in word three.
+- For edits, add 0x100 to a kind from 4 through 16. Word two selects the bus. In word three, bits 16–31 encode the input index and 0–15 carry the original value. Reject an unknown bus, port, field or value before incrementing the shared revision.
+- Each extended reply describes one stereo destination. When several exist, `bus=N buses=COUNT` follows the closing gain bracket before the strips. Missing fields mean Main only. The client checks both the index and count and discards stale responses after a switch. The output peak follows that destination. Input peaks and transport counters belong to the group. The accepted and applied sequence numbers span every destination.
+- A single-bus process preserves the existing reply format. The status command still reports Main. A control reply acknowledges a stored value. The applied revision advances at an audio service boundary and its ramp can still be running.
+
 ## Full IPC design
 
 Use a local named pipe per session with an explicit owner SID DACL and reject remote clients. Verify caller and server identity before exchanging data. Use a little-endian header with version, type, length and request ID. Check the provisional 64 KiB frame cap before allocation. Page larger snapshots with one shared revision. Reject incompatible major versions during the handshake. Bound queue depth and command rate per client. Keep parsing outside RT.

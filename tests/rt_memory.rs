@@ -48,7 +48,7 @@ static HEAP: CountHeap = CountHeap;
 
 #[test]
 fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
-    let mut mixer = Mixer::prepare(&[513, 513]).unwrap();
+    let mut mixer = Mixer::with_buses(&[513, 513], 3).unwrap();
     let mono = [0.25; 480];
     let stereo = [0.125; 960];
     let mut out = [0.; 960];
@@ -74,7 +74,9 @@ fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
                 .unwrap()
                 .edit(Edit::Route(2, n % 7 == 0))
                 .unwrap();
-            mixer.apply_strips(&[a.word(), b.word()], 240).unwrap();
+            mixer
+                .apply_strips(&[a.word(), b.word(), b.word(), a.word(), 0, a.word()], 240)
+                .unwrap();
             mixer.enqueue(0, Some(&mono[..frames]), 1, frames).unwrap();
             let packet = (n % 7 != 0).then_some(&stereo[..frames * 2]);
             mixer.enqueue(1, packet, 2, frames).unwrap();
@@ -97,6 +99,16 @@ fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
 #[test]
 #[ignore = "Requires explicitly selected local loopback endpoints"]
 fn local_wasapi_service_memory() {
+    check_service_memory(1);
+}
+
+#[test]
+#[ignore = "Two selected WASAPI loopbacks with two muted auxiliary sends per input"]
+fn local_aux_service_memory() {
+    check_service_memory(3);
+}
+
+fn check_service_memory(buses: usize) {
     use rustmixer_lab::{
         control::Control,
         engine::{self, Config},
@@ -106,13 +118,16 @@ fn local_wasapi_service_memory() {
         "30".to_string(),
         "--analyze".to_string(),
     ];
+    for _ in 1..buses {
+        args.push("--aux".to_string());
+    }
     for var in ["RUSTMIXER_TEST_LOOPBACK_A", "RUSTMIXER_TEST_LOOPBACK_B"] {
         let key =
             std::env::var(var).expect("Choose an explicit playback device for local analysis");
         args.extend(["--loopback".to_owned(), key, "500".to_owned()]);
     }
     let config = Config::parse(&args).unwrap();
-    let control = Control::new(&[500, 500]);
+    let control = Control::with_buses(&[500, 500], buses).unwrap();
     struct Block<'a>(&'a Cell<Option<usize>>);
     impl Drop for Block<'_> {
         fn drop(&mut self) {

@@ -62,7 +62,30 @@ $engine = './target/release/rustmixer-engine.exe'
 
 Each active cell in **Matrix** has a tap selector. Post-fader is the default. Pre-fader takes that source at unity before the input gain, even at a zero fader setting. Both positions respect mute, solo exclusion, balance and polarity. Mute silences both positions after the ramp. Switching a send off retains the tap for its next activation. Neither tap changes the input meter. The legacy status field describes the gated fader. Use the extended mixer reply to inspect a pre-fader send.
 
-Each accepted edit changes a single field. At the next service boundary the engine derives the solo set and applies one validated revision. The four sends ramp over 5 ms without rebuilding the plan, allocating scratch or reopening a stream. A reopened stream group receives the current settings. The state belongs to the engine process for its lifetime. Persisted profiles, more than one independently configurable output bus, multichannel layouts beyond stereo and the node editor remain open.
+Each accepted edit changes a single field. At the next service boundary the engine derives the solo set and applies one validated revision. The four sends ramp over 5 ms without rebuilding the plan, allocating scratch or reopening a stream. A reopened stream group receives the current settings. The state belongs to the engine process for its lifetime. Persisted profiles, simultaneous playback to multiple endpoints, multichannel layouts beyond stereo and the node editor remain open.
+
+### Independent stereo buses
+
+Bus 0 is Main. Append one `--aux` per additional stereo mix at launch. Each input starts with the configured gain and a direct stereo send to Main. Auxiliary sends start muted, including their pre-fader paths. Each destination has its own gain, balance, polarity, mute, solo set, tap positions, crosspoints and peak. The input meter is shared. Arrows beside the meter change the destination for both Mixer and Matrix. A new client opens Main unless given `--bus=N`.
+
+For example, start analysis with two additional buses. Select a local capture endpoint explicitly and use the printed process ID in the second shell.
+
+```powershell
+$engine = './target/release/rustmixer-engine.exe'
+& $engine --seconds 120 --capture $source 500 --analyze --aux --aux
+```
+
+```powershell
+$engine = './target/release/rustmixer-engine.exe'
+& $engine --bus 2 gain $engineId 0 325
+& $engine --bus 2 mute $engineId 0 off
+& $engine --bus 2 mixer $engineId
+./target/release/slint-lab.exe --engine $engineId --bus=2
+```
+
+The audio thread dequeues each input once per block. Each bus reads those frames with its own gain ramps. A single prepared summing plan and scratch area serve all buses sequentially. Silent destinations skip the kernel. The engine samples the bus-major control vector once per service pass and keeps the previous revision if an edit overlaps the copy. A rejected index cannot edit another bus. The meters hold the maximum absolute sample before clamping for the most recent render, and the clipping counter covers all destinations.
+
+The library can return every stereo pair interleaved by frame with `render_all`. The current Windows host can send one selected bus to one explicitly chosen output using `--monitor-to` with `--monitor-bus N`. The default playback bus is Main. The parser rejects missing buses and combinations with analysis or silence. Route changes work during playback. Changes to the number of buses still require restart. Independent Windows sinks, hot insertion and removal, bus-to-bus chains, arbitrary speaker layouts and clock synchronization remain open.
 
 ### Strip verification
 
@@ -117,9 +140,9 @@ Windows 11 x64, shared 48 kHz, two channels. Tested physical capture and outputs
 
 ### Live stereo mixer verification
 
-Local release build. [Two-port session](../tools/mixer-session.ps1) on two explicitly selected 48 kHz software loopbacks, analysis mode only. Launch the release engine and Slint build via `./tools/mixer-session.ps1 -Loopback $ids -Run local-strips-01` after selecting the two local IDs in `$ids`. Use a new case name per run. The original control script sent 11 absolute edits, checked both wire layouts and required an applied revision in the native client's trace. The script checks frame progress after the Slint client exits. The run confirmed revision 11 in 44 client updates, restored the first fader at 750 after unmute, retained 500 on the other and processed 276,960 frames in 5.809 s. No xruns, gaps or service overruns. At a 10 ms period, service p99 was 29 µs and maximum 51 µs. Peak was zero.
+Local release build. [Two-port session](../tools/mixer-session.ps1) on two explicitly selected 48 kHz software loopbacks, analysis mode only. Launch the release engine and Slint build via `./tools/mixer-session.ps1 -Loopback $ids -Run local-strips-01` after selecting the two local IDs in `$ids`. Use a new case name per run. The original control script sent 11 absolute edits, checked both wire layouts and required an applied revision in the native client's trace. The script checked frame progress after the Slint client exits. The run confirmed revision 11 in 44 client updates, restored the first fader at 750 after unmute, retained 500 on the other and processed 276,960 frames in 5.809 s. No xruns, gaps or service overruns. At a 10 ms period, service p99 was 29 µs and maximum 51 µs. Peak was zero.
 
-The current script also sets and restores two tap selectors, including the high bit of the second stereo output row. On two silent software loopbacks, the release engine applied revision 15 and the client reported 42 matching samples. The run produced 277,440 frames in 5.816 s. Service p99 was 24 µs and maximum 94 µs at a 10 ms period. Peak was zero. No xruns, gaps, timeouts, losses or overruns were reported. Signal verification uses the offline mixer test in [mix.rs](../src/mix.rs) with distinct left and right samples, all 16 tap combinations, mute and solo gates, balance, inversion and a two-frame transition at zero gain. The [allocator test](../tests/rt_memory.rs) includes tap edits over 4,096 iterations. Nonzero hardware playback remains open.
+The 15-edit version also set and restored two tap selectors, including the high bit of the second stereo output row. On two silent software loopbacks, the release engine applied revision 15 and the client reported 42 matching samples. The run produced 277,440 frames in 5.816 s. Service p99 was 24 µs and maximum 94 µs at a 10 ms period. Peak was zero. No xruns, gaps, timeouts, losses or overruns were reported. Signal verification uses the offline mixer test in [mix.rs](../src/mix.rs) with distinct left and right samples, all 16 tap combinations, mute and solo gates, balance, inversion and a two-frame transition at zero gain. The [allocator test](../tests/rt_memory.rs) includes tap edits over 4,096 iterations. Nonzero hardware playback remains open.
 
 A separate run on the same type of bench processed 8,671,200 frames in 180.702 s. Two concurrent Slint PID clients received revisions 4 and 7 after external control messages. Their individual traces contained 553 and 17 reports of revision 4, then 551 and 81 reports of revision 7 respectively. Status advanced after the second client closed. The stored gain of input 0 changed from 500 to 875 while muted and survived unmute. Engine p99 25 µs, maximum 170 µs. The signal was silent. There were zero xruns, gaps, timeouts, dropped packets or service calls over period. This covers model delivery from a common server under silence. It leaves visual confirmation of mouse interaction, accessibility, peak behavior under nonzero input and timing of presentation open.
 
@@ -132,9 +155,28 @@ A separate run on the same type of bench processed 8,671,200 frames in 180.702 s
 
 WS increased by 0.79 MiB, Private WS by 0.87 MiB and private commit by 0.83 MiB in these short observations. The WS maximum reached 35.32 MiB. The two processes alone exceed the 16,000,000-byte WS limit. Investigate retained strip delegates, renderer mappings and per-poll allocations. The extended window run delivered 908 updates, p99 worker-to-model 27.566 ms. The engine produced 3,541,920 frames with no reported losses. Full verification still needs active signals, driver and service attribution, GPU, ETW, multiple displays and the full repeat protocol.
 
+### Three-bus verification
+
+Run the [session script](../tools/mixer-session.ps1) as above with two explicit loopbacks. It now creates two auxiliary destinations, starts Slint clients on buses 0 and 2, checks stored states on all three buses, and queries the engine after both windows exit. On two silent 48 kHz software loopbacks, both clients saw applied revision 19 (33 Main and 34 Aux 2 samples). Aux 1 stayed muted. Aux 2 restored gain 325 with Solo and an RR pre-fader tap. Main retained 750 and 500. The engine processed 286,080 frames in 6.009 s with zero reported losses, timeouts or overruns. At a 10 ms period the service p99 was 40 µs and maximum 87 µs.
+
+The separate 30 s release test `local_aux_service_memory` in [rt_memory.rs](../tests/rt_memory.rs) used two selected loopbacks with both auxiliaries muted. It observed zero allocator operations during the instrumented service interval, 1,439,040 frames, zero losses, p99 26 µs and maximum 77 µs. The offline allocator test edits three buses over 4,096 iterations. [Signal tests](../src/mix.rs) exercise 1, 7, 128 and 129 frame tails, gain ramps, polarity, cancellation, solo isolation, silent lanes after reuse and stereo output selection. A separate single-frame case routes 128 ports across 129 stereo buses. This verifies addressing and signal values. Sustained scaling, resource attribution, nonzero physical output and switching the displayed bus with a pointer or keyboard remain open.
+
+### Three-bus resource check
+
+A [short local trace](results/stage3-stereo-buses.csv) used the release engine, two explicitly selected silent 48 kHz loopbacks at 500 each, `--analyze --aux --aux` and one visible Slint client attached to Aux 2 with IPC timing enabled. Unmute both inputs on both auxiliaries before measuring. After about four seconds, use [measure.ps1](../tools/measure.ps1) with the two process IDs for 60 seconds. Process names and aggregate counters are the only identifiers in the report. The [report tool](../tools/resource_report.py) computes duration-weighted means.
+
+| Window workload | Seconds | Samples | CPU % | WS MiB | Private WS MiB | Private Bytes MiB |
+|---|---:|---:|---:|---:|---:|---:|
+| [Earlier stereo strips](results/stage1-mixer-strips.csv) | 61.17 | 41 | 0.17245 | 35.28383 | 6.64648 | 7.95321 |
+| Three active buses | 61.33 | 41 | 0.18471 | 35.46613 | 6.71006 | 8.02675 |
+
+The difference was +0.01226 percentage points CPU, +0.18230 MiB WS, +0.06358 MiB Private WS and +0.07354 MiB of private commit. The graph and build both changed. This is an observation for development. Acceptance requires the same graph on both builds. Combined peak WS was 35.49219 MiB, above 16,000,000 bytes. Peak Private WS was 6.73438 MiB. Peak Private Bytes was 8.07031 MiB. The client alone used 22.89 MiB mean WS. Renderer mappings and retained UI resources still need attribution.
+
+The Aux 2 trace included 994 reports at applied revision 4. The engine processed 3,869,760 frames over 80.669 s with zero reported gaps, dropped frames or overruns. At a 10 ms period p99 was 52 µs and maximum 174 µs. Trace writes and named pipe traffic contribute to process I/O. ETW disk activity, GPU load, service and driver overhead, active audio, the full warmup and three 300 s repeats remain open.
+
 ### Slint client and continuity
 
-Launch the engine in analysis mode and run `./target/release/slint-lab.exe --engine $engineId` in a second terminal in the same logon session. Port order matches launch order. Gain is linear in thousandths. Mute and Solo preserve the fader value. The window shows the shared bus peak, accepted and applied revisions and counters. Losing the process disables editing. Reconnect queries the PID again. Input levels are not persisted. Without --engine the client diagnoses endpoints with local thresholds.
+Launch the engine in analysis mode and run `./target/release/slint-lab.exe --engine $engineId` in a second terminal in the same logon session. Port order matches launch order. Gain is linear in thousandths. Mute and Solo preserve the fader value. The window shows the selected bus peak, accepted and applied revisions and counters. Losing the process disables editing. Reconnect queries the PID again. Input levels are not persisted. Without --engine the client diagnoses endpoints with local thresholds.
 
 A worker thread reads the data. The command queue holds eight entries and the reply channel holds one snapshot. Reject wrong lengths, unknown versions, NaN, invalid counts or array sizes. Only changed fields update the model. Poll every 80 ms. When a query or command reply enters the queue, the worker invokes a Slint callback via a weak handle. The UI reads the ready snapshot immediately. Only a poll reply clears the pending poll flag. Channel capacity bounds pending notifications. Minimized windows stop polling while RT continues. The renderer performs no pipe I/O.
 

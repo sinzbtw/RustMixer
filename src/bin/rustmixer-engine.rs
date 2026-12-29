@@ -20,10 +20,19 @@ rustmixer-engine mute|solo|invert PID PORT on|off
 rustmixer-engine balance PID PORT -1000..1000
 rustmixer-engine route PID PORT ll|rl|lr|rr on|off
 rustmixer-engine tap PID PORT ll|rl|lr|rr pre|post
+Repeat --aux at startup for muted internal stereo buses. Bus 0 is main.
+Prefix mixer or a strip command with --bus INDEX to select a destination.
+With --monitor-to, --monitor-bus INDEX selects the sole playback bus (default 0).
 Add --recover to opt into reopening the same endpoint IDs for up to 10 seconds after invalidation.
 GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix.");
         return Ok(());
     }
+    let (bus, args) = match args.as_slice() {
+        [flag, bus, rest @ ..] if flag == "--bus" && !rest.is_empty() => {
+            (Some(bus.parse::<u32>()?), rest)
+        }
+        _ => (None, args.as_slice()),
+    };
     match args[0].as_str() {
         "status" | "gain" | "stop" | "mixer" | "mute" | "solo" | "invert" | "balance" | "route"
         | "tap" => {
@@ -34,7 +43,7 @@ GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix
                     _ => Err("Use on or off"),
                 }
             };
-            let request = match args.as_slice() {
+            let request = match args {
                 [a, _] if a == "status" => Request::Status,
                 [a, _] if a == "stop" => Request::Stop,
                 [a, _, i, g] if a == "gain" => Request::Level(i.parse()?, g.parse()?),
@@ -69,14 +78,26 @@ GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix
                 }
                 _ => return Err("Use --help for command syntax".into()),
             };
+            let request = match (bus, request) {
+                (None, request) => request,
+                (Some(b), Request::Mixer) => Request::View(b),
+                (Some(b), Request::Level(i, gain @ 0..=1000)) => {
+                    Request::Send(b, i, Edit::Fader(gain))
+                }
+                (Some(b), Request::Edit(i, edit)) => Request::Send(b, i, edit),
+                _ => return Err("Use --bus with mixer or a valid strip edit".into()),
+            };
             println!("{}", send(args[1].parse()?, request)?);
             return Ok(());
         }
         _ => {}
     }
-    let config = Config::parse(&args)?;
+    if bus.is_some() {
+        return Err("Use --bus with a mixer command".into());
+    }
+    let config = Config::parse(args)?;
     let gains: Vec<_> = config.inputs.iter().map(|src| src.gain).collect();
-    let control = Arc::new(Control::new(&gains));
+    let control = Arc::new(Control::with_buses(&gains, config.buses)?);
     let controller = control.clone();
     let pipe = Server::bind()?;
     let start = Instant::now();

@@ -82,6 +82,9 @@ slint::slint! {
         in property <string> progress;
         in property <int> db: -60;
         in property <bool> connected;
+        in property <int> bus;
+        in property <int> buses: 1;
+        callback select-bus(int);
         in property <[Channel]> channels;
         in property <[int]> peaks;
         private property <bool> matrix;
@@ -100,7 +103,20 @@ slint::slint! {
                 VerticalLayout {
                     padding: 16px; spacing: 9px;
                     HorizontalLayout {
-                        Text { text: @tr("Stereo bus   ·   Peak"); color: #dce8f7; }
+                        if root.buses > 1: Button {
+                            text: "‹"; accessible-label: @tr("Previous bus");
+                            enabled: root.connected && root.bus > 0;
+                            clicked => {root.select-bus(root.bus - 1);}
+                        }
+                        Text {
+                            text: root.bus == 0 ? @tr("Main   ·   Peak") : @tr("Aux {}   ·   Peak", root.bus);
+                            color: #dce8f7; vertical-alignment: center; horizontal-alignment: center;
+                        }
+                        if root.buses > 1: Button {
+                            text: "›"; accessible-label: @tr("Next bus");
+                            enabled: root.connected && root.bus + 1 < root.buses;
+                            clicked => {root.select-bus(root.bus + 1);}
+                        }
                         Text { text: root.db <= -60 ? @tr("≤ −60 dBFS") : root.db + " dBFS";
                             horizontal-alignment: right; color: #99b0c8; }
                     }
@@ -231,12 +247,17 @@ slint::slint! {
 }
 
 enum Signal {
-    Poll,
-    Set(u32, Edit),
+    Poll(u32),
+    Set(u32, u32, Edit),
 }
 
-pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn open(
+    pid: u32,
+    seconds: Option<u64>,
+    initial_bus: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
     let ui = EngineWindow::new()?;
+    let selected = Rc::new(Cell::new(initial_bus));
     let ports = Rc::new(VecModel::<Channel>::default());
     let peaks = Rc::new(VecModel::<i32>::default());
     ui.set_channels(ports.clone().into());
@@ -252,14 +273,23 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
         .spawn(move || {
             for action in rx {
                 let started = std::time::Instant::now();
-                let polling = matches!(action, Signal::Poll);
-                let request = match action {
-                    Signal::Set(i, edit) => Request::Edit(i, edit),
-                    Signal::Poll => Request::Mixer,
+                let polling = matches!(action, Signal::Poll(_));
+                let (bus, request) = match action {
+                    Signal::Set(0, i, edit) => (0, Request::Edit(i, edit)),
+                    Signal::Poll(0) => (0, Request::Mixer),
+                    Signal::Set(bus, i, edit) => (bus, Request::Send(bus, i, edit)),
+                    Signal::Poll(bus) => (bus, Request::View(bus)),
                 };
-                let reply = send(pid, request).and_then(|s| Snapshot::parse(&s));
+                let reply = send(pid, request)
+                    .and_then(|s| Snapshot::parse(&s))
+                    .and_then(|snapshot| {
+                        if snapshot.bus != bus || snapshot.strips.len() != snapshot.gains.len() {
+                            return Err(std::io::ErrorKind::InvalidData.into());
+                        }
+                        Ok(snapshot)
+                    });
                 // The single-slot reply channel also bounds pending wakeups.
-                if events.send((reply, polling, started)).is_err()
+                if events.send((reply, polling, started, bus)).is_err()
                     || wake
                         .upgrade_in_event_loop(|ui| ui.invoke_reply_ready())
                         .is_err()
@@ -280,7 +310,7 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
         if i < 0 || !view.get_connected() {
             return;
         }
-        if let Err(e) = submit.try_send(Signal::Set(i as u32, edit)) {
+        if let Err(e) = submit.try_send(Signal::Set(view.get_bus() as u32, i as u32, edit)) {
             view.set_progress(
                 match e {
                     TrySendError::Full(_) => "Queue full. Retry the adjustment.",
@@ -290,11 +320,30 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
             );
         }
     });
+    // Every queued edit carries the bus shown at gesture time. Freeze edits
+    // during a switch and ignore old replies until the new row arrives.
+    let switcher = tx.clone();
+    let switch_view = ui.as_weak();
+    let target = selected.clone();
+    ui.on_select_bus(move |index| {
+        let view = switch_view.unwrap();
+        if !view.get_connected() || index < 0 || index >= view.get_buses() {
+            return;
+        }
+        if switcher.try_send(Signal::Poll(index as u32)).is_ok() {
+            target.set(index as u32);
+            view.set_connected(false);
+            view.set_state("Switching bus".into());
+        } else {
+            view.set_progress("Queue busy. Retry the bus selection.".into());
+        }
+    });
     let online = connected.clone();
     let pending = waiting.clone();
     let poller = tx.clone();
+    let retry = selected.clone();
     ui.on_refresh(move || {
-        if !pending.get() && poller.try_send(Signal::Poll).is_ok() {
+        if !pending.get() && poller.try_send(Signal::Poll(retry.get())).is_ok() {
             pending.set(true);
         }
         online.set(true);
@@ -307,16 +356,27 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
     let outstanding = waiting.clone();
     let meter = ui.as_weak();
     let trace = std::env::args().any(|s| s == "--trace-ipc");
+    let requested = selected.clone();
     ui.on_reply_ready(move || {
         let Some(view) = weak.upgrade() else {
             return;
         };
-        if let Ok((reply, polling, started)) = responses.try_recv() {
+        if let Ok((reply, polling, started, bus)) = responses.try_recv() {
             if polling {
                 waiting.set(false);
             }
+            if bus != requested.get() {
+                return;
+            }
             match reply {
                 Ok(snapshot) => {
+                    if view.get_bus() != snapshot.bus as i32
+                        || view.get_buses() != snapshot.buses as i32
+                    {
+                        view.set_bus(snapshot.bus as i32);
+                        view.set_buses(snapshot.buses as i32);
+                        last = None;
+                    }
                     if !connected.replace(true) || !view.get_connected() {
                         view.set_connected(true);
                         view.set_state(format!("Connected  ·  PID {pid}").into());
@@ -391,7 +451,12 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
                         }
                         if trace {
                             println!(
-                                "engine_frames={} applied={} ipc_us={}",
+                                "{}engine_frames={} applied={} ipc_us={}",
+                                if bus == 0 {
+                                    String::new()
+                                } else {
+                                    format!("bus={bus} ")
+                                },
                                 snapshot.frames,
                                 snapshot.applied,
                                 started.elapsed().as_micros()
@@ -404,7 +469,7 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
                     connected.set(false);
                     view.set_connected(false);
                     view.set_db(-60);
-                    view.set_state("Disconnected".into());
+                    view.set_state(format!("Bus {bus} unavailable").into());
                     view.set_progress("Inspect the engine PID and access rights.".into());
                     last = None;
                 }
@@ -419,7 +484,7 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
             && !view.window().is_minimized()
             && view.window().is_visible()
             && !outstanding.get()
-            && tx.try_send(Signal::Poll).is_ok()
+            && tx.try_send(Signal::Poll(selected.get())).is_ok()
         {
             outstanding.set(true);
             first.set(false);

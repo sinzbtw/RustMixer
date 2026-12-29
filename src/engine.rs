@@ -33,6 +33,8 @@ pub struct Config {
     pub sink: Sink,
     pub duration: Duration,
     pub recover: bool,
+    pub buses: usize,
+    pub monitor_bus: usize,
 }
 
 fn invalid(reason: &'static str) -> Error {
@@ -46,6 +48,8 @@ impl Config {
         let mut inputs = Vec::new();
         let mut duration = None;
         let mut recover = false;
+        let mut buses = 1;
+        let mut monitor_bus = None;
         while let Some(arg) = args.next() {
             match arg {
                 "--capture" | "--loopback" => {
@@ -71,6 +75,14 @@ impl Config {
                     });
                 }
                 "--recover" if !recover => recover = true,
+                "--aux" => buses += 1,
+                "--monitor-bus" if monitor_bus.is_none() => {
+                    monitor_bus = Some(
+                        args.next()
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .ok_or("Expected a bus index")?,
+                    );
+                }
                 "--seconds" if duration.is_none() => {
                     let seconds = args
                         .next()
@@ -87,6 +99,14 @@ impl Config {
         if matches!(sink, Sink::Silent(_)) != inputs.is_empty() {
             return Err("Silence requires no sources. Analysis and monitoring require sources.");
         }
+        if let Some(index) = monitor_bus
+            && (!matches!(sink, Sink::Playback(_)) || index >= buses)
+        {
+            return Err("Select an existing monitor bus with --monitor-to");
+        }
+        if buses > 1 && inputs.is_empty() {
+            return Err("Auxiliary sends require capture or loopback inputs.");
+        }
         if inputs.len() > 64usize - usize::from(!matches!(sink, Sink::Meter)) {
             return Err(
                 "This stream group exceeds WaitForMultipleObjects. Partition the hardware clocks.",
@@ -96,6 +116,8 @@ impl Config {
             inputs,
             sink,
             recover,
+            buses,
+            monitor_bus: monitor_bus.unwrap_or(0),
             duration: duration.ok_or("Supply --seconds N")?,
         })
     }
@@ -159,6 +181,7 @@ impl Binding {
 struct Group {
     sources: Vec<Binding>,
     output: Option<Binding>,
+    monitor_bus: usize,
     deadline: Instant,
 }
 
@@ -183,6 +206,7 @@ impl Group {
         Ok(Self {
             sources,
             output,
+            monitor_bus: config.monitor_bus,
             deadline: Instant::now() + config.duration,
         })
     }
@@ -232,7 +256,7 @@ pub fn run_instrumented<T>(
     control: &Control,
     begin: impl Fn() -> Result<T>,
 ) -> Result<Stats> {
-    if config.inputs.len() != control.input_peaks.len() {
+    if config.inputs.len() != control.input_peaks.len() || config.buses != control.bus_peaks.len() {
         return Err(invalid("Control port count must match the stream group"));
     }
     let first = Monitor::routes()?;
@@ -264,7 +288,7 @@ pub fn run_instrumented<T>(
                     stats.gaps += 1;
                     control.gaps.store(stats.gaps, Release);
                     control.peak.store(0, Relaxed);
-                    for meter in &control.input_peaks {
+                    for meter in control.input_peaks.iter().chain(control.bus_peaks.iter()) {
                         meter.store(0, Relaxed);
                     }
                 }
@@ -352,10 +376,13 @@ impl Session {
         let mut mix = if sources.is_empty() {
             None
         } else {
-            Some(Mixer::prepare(&capacity).map_err(|_| invalid("Invalid stereo plan"))?)
+            Some(
+                Mixer::with_buses(&capacity, control.bus_peaks.len())
+                    .map_err(|_| invalid("Invalid stereo plan"))?,
+            )
         };
         let mut scratch = vec![0.; 2 * largest];
-        let mut levels = vec![0; sources.len()];
+        let mut levels = vec![0; sources.len() * control.bus_peaks.len()];
         let mut applied = None;
         let ramp = (stats.rate as usize / 200).max(1);
         for source in sources.iter().rev() {
@@ -437,7 +464,7 @@ impl Session {
                 while frames > 0 {
                     let n = frames.min(largest);
                     let dst = &mut scratch[..2 * n];
-                    if mixer.render(dst).is_err() {
+                    if mixer.render_bus(dst, group.monitor_bus).is_err() {
                         return Err(Error::from_hresult(E_UNEXPECTED));
                     }
                     if let Some(out) = &output {
@@ -445,6 +472,9 @@ impl Session {
                     }
                     stats.peak = stats.peak.max(mixer.stats.peak);
                     control.peak.store(mixer.stats.peak.to_bits(), Relaxed);
+                    for (meter, &peak) in control.bus_peaks.iter().zip(mixer.bus_peaks()) {
+                        meter.store(peak.to_bits(), Relaxed);
+                    }
                     for (i, meter) in control.input_peaks.iter().enumerate() {
                         meter.store(mixer.input_peak(i).to_bits(), Relaxed);
                     }
@@ -514,6 +544,29 @@ mod tests {
         let args = "--loopback left 600 --analyze --seconds 5";
         assert!(!parse(args).unwrap().recover);
         assert!(parse(&format!("{args} --recover")).unwrap().recover);
+        assert_eq!(
+            parse("--capture A 900 --seconds 2 --analyze --aux --aux")
+                .unwrap()
+                .buses,
+            3
+        );
+        assert!(parse("--silence-to B --seconds 2 --aux").is_err());
+        let route = "--capture A 500 --monitor-to B --seconds 8 --aux";
+        assert_eq!(parse(route).unwrap().monitor_bus, 0);
+        assert_eq!(
+            parse(&format!("{route} --monitor-bus 1"))
+                .unwrap()
+                .monitor_bus,
+            1
+        );
+        for bad in [
+            "--monitor-bus 2",
+            "--monitor-bus -1",
+            "--monitor-bus 0 --monitor-bus 1",
+        ] {
+            assert!(parse(&format!("{route} {bad}")).is_err());
+        }
+        assert!(parse(&format!("{args} --monitor-bus 0")).is_err());
         assert!(parse(&format!("{args} --recover --recover")).is_err());
         assert!(!transient(&Error::from_hresult(E_ACCESSDENIED)));
         assert!(!transient(&Error::from_hresult(E_INVALIDARG)));

@@ -29,12 +29,37 @@ pub struct Control {
     // Even generations identify complete updates. Only the IPC server writes.
     sequence: AtomicU64,
     levels: Box<[AtomicU32]>,
+    pub(crate) bus_peaks: Box<[AtomicU32]>,
     pub(crate) input_peaks: Box<[AtomicU32]>,
 }
 
 impl Control {
     pub fn new(gains: &[u32]) -> Self {
-        Self {
+        Self::with_buses(gains, 1).expect("main bus")
+    }
+
+    pub fn with_buses(gains: &[u32], buses: usize) -> Result<Self> {
+        if buses == 0 || (buses > 1 && gains.is_empty()) || gains.iter().any(|&g| g > 1000) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let count = gains
+            .len()
+            .checked_mul(buses)
+            .ok_or(ErrorKind::InvalidInput)?;
+        let mut levels = Vec::new();
+        levels
+            .try_reserve_exact(count)
+            .map_err(|_| ErrorKind::OutOfMemory)?;
+        for bus in 0..buses {
+            for &gain in gains {
+                let mut strip = Strip::new(gain).unwrap();
+                if bus != 0 {
+                    strip = strip.edit(Edit::Mute(true)).unwrap();
+                }
+                levels.push(AtomicU32::new(strip.word()));
+            }
+        }
+        Ok(Self {
             stop: false.into(),
             frames: 0.into(),
             peak: 0.into(),
@@ -42,9 +67,17 @@ impl Control {
             gaps: 0.into(),
             applied: 0.into(),
             sequence: 0.into(),
-            levels: gains.iter().map(|&gain| AtomicU32::new(gain)).collect(),
+            levels: levels.into_boxed_slice(),
+            bus_peaks: (0..buses).map(|_| AtomicU32::new(0)).collect(),
             input_peaks: gains.iter().map(|_| AtomicU32::new(0)).collect(),
-        }
+        })
+    }
+
+    fn bus(&self, bus: u32) -> Option<&[AtomicU32]> {
+        self.bus_peaks.get(bus as usize)?;
+        let width = self.input_peaks.len();
+        let start = bus as usize * width;
+        Some(&self.levels[start..start + width])
     }
 
     /// One bounded pass on the audio thread. Ignore scratch on None.
@@ -67,7 +100,11 @@ impl Control {
     }
 
     fn edit(&self, port: u32, command: Edit) -> bool {
-        let Some(value) = self.levels.get(port as usize) else {
+        self.edit_bus(0, port, command)
+    }
+
+    fn edit_bus(&self, bus: u32, port: u32, command: Edit) -> bool {
+        let Some(value) = self.bus(bus).and_then(|row| row.get(port as usize)) else {
             return false;
         };
         let Some(next) = Strip::from_word(value.load(SeqCst)).and_then(|s| s.edit(command)) else {
@@ -84,8 +121,15 @@ impl Control {
     }
 
     fn snapshot(&self, extended: bool) -> String {
+        self.bus_snapshot(0, extended)
+    }
+
+    fn bus_snapshot(&self, bus: u32, extended: bool) -> String {
+        let Some(row) = self.bus(bus) else {
+            return "invalid request".to_owned();
+        };
         // Only the IPC writer or the controller after worker shutdown formats replies.
-        let strips: Vec<_> = self.levels.iter().map(|l| l.load(SeqCst)).collect();
+        let strips: Vec<_> = row.iter().map(|l| l.load(SeqCst)).collect();
         let states = strips
             .iter()
             .copied()
@@ -103,7 +147,11 @@ impl Control {
         let mut reply = format!(
             "frames={} peak={:.5} xruns={} discontinuities={} revision={} applied={} gains_permille={:?}",
             self.frames.load(Acquire),
-            f32::from_bits(self.peak.load(Relaxed)),
+            f32::from_bits(if bus == 0 {
+                self.peak.load(Relaxed)
+            } else {
+                self.bus_peaks[bus as usize].load(Relaxed)
+            }),
             self.xruns.load(Relaxed),
             self.gaps.load(Relaxed),
             (self.sequence.load(SeqCst) / 2) as u32,
@@ -112,6 +160,9 @@ impl Control {
         );
         if extended {
             use std::fmt::Write;
+            if self.bus_peaks.len() > 1 {
+                write!(reply, " bus={bus} buses={}", self.bus_peaks.len()).unwrap();
+            }
             reply.push_str(" strips=[");
             for (i, (&word, peak)) in strips.iter().zip(&self.input_peaks).enumerate() {
                 if i > 0 {
@@ -138,6 +189,8 @@ pub struct Snapshot {
     pub revision: u32,
     pub applied: u32,
     pub gains: Vec<u32>,
+    pub bus: u32,
+    pub buses: u32,
     pub strips: Vec<Strip>,
     pub inputs: Vec<f32>,
 }
@@ -151,6 +204,17 @@ impl Snapshot {
         let (wire, details) = match wire.split_once(" strips=[") {
             Some((base, tail)) => (base, Some(tail.strip_suffix(']').ok_or_else(fail)?)),
             None => (wire, None),
+        };
+        let (wire, bus, buses) = if let Some((base, info)) = wire.split_once(" bus=") {
+            let (index, count) = info.split_once(" buses=").ok_or_else(fail)?;
+            let index = index.parse::<u32>().map_err(|_| fail())?;
+            let count = count.parse::<u32>().map_err(|_| fail())?;
+            if index >= count || count > i32::MAX as u32 || details.is_none() {
+                return Err(fail());
+            }
+            (base, index, count)
+        } else {
+            (wire, 0, 1)
         };
         let (fields, levels) = wire.split_once(" gains_permille=[").ok_or_else(fail)?;
         let fields: Vec<_> = fields.split_ascii_whitespace().collect();
@@ -200,6 +264,8 @@ impl Snapshot {
             revision: value(4, "revision=")?.parse().map_err(|_| fail())?,
             applied: value(5, "applied=")?.parse().map_err(|_| fail())?,
             gains,
+            bus,
+            buses,
             strips,
             inputs,
         })
@@ -212,6 +278,8 @@ pub enum Request {
     Level(u32, u32),
     Mixer,
     Edit(u32, Edit),
+    View(u32),
+    Send(u32, u32, Edit),
     Stop,
 }
 
@@ -222,6 +290,15 @@ impl Request {
             Self::Level(i, g) => (1, i, g),
             Self::Stop => (2, 0, 0),
             Self::Mixer => (3, 0, 0),
+            Self::View(bus) => (17, bus, 0),
+            Self::Send(bus, port, edit) => {
+                let (op, n) = edit.words();
+                if port <= u16::MAX as u32 && (4..=16).contains(&op) {
+                    (0x100 + op, bus, (port << 16) | n)
+                } else {
+                    (u32::MAX, 0, 0)
+                }
+            }
             Self::Edit(port, edit) => {
                 let (op, n) = edit.words();
                 (op, port, n)
@@ -254,6 +331,9 @@ impl Request {
             (1, i, v @ 0..=1000) => Some(Self::Level(i, v)),
             (2, 0, 0) => Some(Self::Stop),
             (3, 0, 0) => Some(Self::Mixer),
+            (17, bus, 0) => Some(Self::View(bus)),
+            (kind @ 0x104..=0x110, bus, packed) => Edit::decode(kind - 0x100, packed & 0xffff)
+                .map(|edit| Self::Send(bus, packed >> 16, edit)),
             (kind, i, n) => Edit::decode(kind, n).map(|edit| Self::Edit(i, edit)),
         }
     }
@@ -427,6 +507,10 @@ impl Server {
         let answer = match request {
             Some(Request::Status) => control.report(),
             Some(Request::Mixer) => control.snapshot(true),
+            Some(Request::View(bus)) => control.bus_snapshot(bus, true),
+            Some(Request::Send(bus, i, edit)) if control.edit_bus(bus, i, edit) => {
+                control.bus_snapshot(bus, true)
+            }
             Some(Request::Edit(i, edit)) if control.edit(i, edit) => control.snapshot(true),
             Some(Request::Stop) => "stopping".to_owned(),
             Some(Request::Level(i, level)) if control.apply(i, level) => control.report(),
@@ -538,6 +622,54 @@ pub fn send(pid: u32, request: Request) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn auxiliary_edits_and_reads_are_scoped_and_share_one_revision() {
+        assert!(Control::with_buses(&[1000], 0).is_err());
+        assert!(Control::with_buses(&[1, 1], usize::MAX).is_err());
+        let c = Control::with_buses(&[600, 500], 3).unwrap();
+        let read = |i| Snapshot::parse(&c.bus_snapshot(i, true)).unwrap();
+        assert!(read(1).strips.iter().all(|s| s.muted()));
+        assert!(!c.edit(2, Edit::Mute(false)));
+        assert!(!c.edit_bus(3, 0, Edit::Mute(false)));
+        assert!(!c.edit_bus(2, 2, Edit::Mute(false)));
+        assert!(Snapshot::parse(&c.bus_snapshot(u32::MAX, true)).is_err());
+        assert!(c.edit_bus(2, 1, Edit::Mute(false)));
+        assert!(c.edit_bus(2, 1, Edit::Fader(725)));
+        assert_eq!(read(0).gains, [600, 500]);
+        assert_eq!(read(1).gains, [600, 500]);
+        assert_eq!(read(2).gains, [600, 725]);
+        assert_eq!((read(2).bus, read(2).buses), (2, 3));
+        assert_eq!(read(0).revision, 2);
+        let mut words = [0; 6];
+        assert_eq!(c.pending_levels(None, &mut words), Some(2));
+        assert_eq!(words[5], 725);
+        let wire = c.bus_snapshot(2, true);
+        for bad in ["bus=3 buses=3", "bus=0 buses=0", "bus=0 buses=2147483648"] {
+            assert!(Snapshot::parse(&wire.replace("bus=2 buses=3", bad)).is_err());
+        }
+        for request in [
+            Request::View(2),
+            Request::Send(2, 63, Edit::Balance(-910)),
+            Request::Send(1, 0, Edit::PreFader(3, true)),
+        ] {
+            assert_eq!(Request::decode(&request.encode()), Some(request));
+        }
+        for request in [
+            Request::Send(0, 65536, Edit::Mute(true)),
+            Request::Send(2, 0, Edit::Balance(-1001)),
+        ] {
+            assert!(Request::decode(&request.encode()).is_none());
+        }
+        let many = Control::with_buses(&[1000; 64], 129).unwrap();
+        assert_eq!(
+            Snapshot::parse(&many.bus_snapshot(128, true))
+                .unwrap()
+                .strips
+                .len(),
+            64
+        );
+    }
+
     #[test]
     fn remote_reads_only_valid_bounded_snapshots() {
         let engine = Control::new(&[0, 1000, 998]);
