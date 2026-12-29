@@ -2,6 +2,7 @@
 use rustmixer_lab::{
     control::{Control, Request, Server, send},
     engine::{self, Config},
+    strip::Edit,
 };
 use std::{
     sync::{Arc, atomic::Ordering},
@@ -14,17 +15,50 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         println!("rustmixer-engine --seconds N (--capture ID GAIN | --loopback ID GAIN)... (--analyze | --monitor-to ID)
 rustmixer-engine --seconds N --silence-to ID
-rustmixer-engine status PID | gain PID PORT PERMILLE | stop PID
+rustmixer-engine status PID | mixer PID | gain PID PORT PERMILLE | stop PID
+rustmixer-engine mute|solo|invert PID PORT on|off
+rustmixer-engine balance PID PORT -1000..1000
+rustmixer-engine route PID PORT ll|rl|lr|rr on|off
 Add --recover to opt into reopening the same endpoint IDs for up to 10 seconds after invalidation.
 GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix.");
         return Ok(());
     }
     match args[0].as_str() {
-        "status" | "gain" | "stop" => {
+        "status" | "gain" | "stop" | "mixer" | "mute" | "solo" | "invert" | "balance" | "route" => {
+            let switch = |s: &str| -> Result<bool, &'static str> {
+                match s {
+                    "on" => Ok(true),
+                    "off" => Ok(false),
+                    _ => Err("Use on or off"),
+                }
+            };
             let request = match args.as_slice() {
                 [a, _] if a == "status" => Request::Status,
                 [a, _] if a == "stop" => Request::Stop,
                 [a, _, i, g] if a == "gain" => Request::Level(i.parse()?, g.parse()?),
+                [a, _] if a == "mixer" => Request::Mixer,
+                [a, _, i, n] if a == "mute" => Request::Edit(i.parse()?, Edit::Mute(switch(n)?)),
+                [a, _, i, n] if a == "solo" => Request::Edit(i.parse()?, Edit::Solo(switch(n)?)),
+                [a, _, i, n] if a == "invert" => {
+                    Request::Edit(i.parse()?, Edit::Invert(switch(n)?))
+                }
+                [a, _, i, n] if a == "balance" => {
+                    let balance = n.parse::<i32>()?;
+                    if !(-1000..=1000).contains(&balance) {
+                        return Err("Balance must be -1000..1000".into());
+                    }
+                    Request::Edit(i.parse()?, Edit::Balance(balance))
+                }
+                [a, _, i, name, n] if a == "route" => {
+                    let edge = match name.as_str() {
+                        "ll" => 0,
+                        "rl" => 1,
+                        "lr" => 2,
+                        "rr" => 3,
+                        _ => return Err("Use ll, rl, lr or rr".into()),
+                    };
+                    Request::Edit(i.parse()?, Edit::Route(edge, switch(n)?))
+                }
                 _ => return Err("Use --help for command syntax".into()),
             };
             println!("{}", send(args[1].parse()?, request)?);

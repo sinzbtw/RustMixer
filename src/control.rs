@@ -17,6 +17,8 @@ use windows_sys::Win32::{
     System::{Pipes::*, Threading::*},
 };
 
+use crate::strip::{Edit, Strip};
+
 pub struct Control {
     pub stop: AtomicBool,
     pub frames: AtomicU64,
@@ -27,6 +29,7 @@ pub struct Control {
     // Even generations identify complete updates. Only the IPC server writes.
     sequence: AtomicU64,
     levels: Box<[AtomicU32]>,
+    pub(crate) input_peaks: Box<[AtomicU32]>,
 }
 
 impl Control {
@@ -40,6 +43,7 @@ impl Control {
             applied: 0.into(),
             sequence: 0.into(),
             levels: gains.iter().map(|&gain| AtomicU32::new(gain)).collect(),
+            input_peaks: gains.iter().map(|_| AtomicU32::new(0)).collect(),
         }
     }
 
@@ -59,20 +63,44 @@ impl Control {
     }
 
     fn apply(&self, port: u32, gain: u32) -> bool {
-        if gain > 1000 {
-            return false;
-        }
+        self.edit(port, Edit::Fader(gain))
+    }
+
+    fn edit(&self, port: u32, command: Edit) -> bool {
         let Some(value) = self.levels.get(port as usize) else {
             return false;
         };
+        let Some(next) = Strip::from_word(value.load(SeqCst)).and_then(|s| s.edit(command)) else {
+            return false;
+        };
         self.sequence.fetch_add(1, SeqCst);
-        value.store(gain, SeqCst);
+        value.store(next.word(), SeqCst);
         self.sequence.fetch_add(1, SeqCst);
         true
     }
 
     pub fn report(&self) -> String {
-        format!(
+        self.snapshot(false)
+    }
+
+    fn snapshot(&self, extended: bool) -> String {
+        // Only the IPC writer or the controller after worker shutdown formats replies.
+        let strips: Vec<_> = self.levels.iter().map(|l| l.load(SeqCst)).collect();
+        let states = strips
+            .iter()
+            .copied()
+            .map(|v| Strip::from_word(v).expect("validated strip"));
+        let any_solo = states.clone().any(Strip::solo);
+        let gains = states
+            .map(|s| {
+                if extended || (!s.muted() && (!any_solo || s.solo())) {
+                    s.gain()
+                } else {
+                    0
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut reply = format!(
             "frames={} peak={:.5} xruns={} discontinuities={} revision={} applied={} gains_permille={:?}",
             self.frames.load(Acquire),
             f32::from_bits(self.peak.load(Relaxed)),
@@ -80,11 +108,20 @@ impl Control {
             self.gaps.load(Relaxed),
             (self.sequence.load(SeqCst) / 2) as u32,
             self.applied.load(Acquire),
-            self.levels
-                .iter()
-                .map(|x| x.load(Relaxed))
-                .collect::<Vec<_>>()
-        )
+            gains
+        );
+        if extended {
+            use std::fmt::Write;
+            reply.push_str(" strips=[");
+            for (i, (&word, peak)) in strips.iter().zip(&self.input_peaks).enumerate() {
+                if i > 0 {
+                    reply.push_str(", ");
+                }
+                write!(reply, "{word:x}:{:x}", peak.load(Relaxed)).unwrap();
+            }
+            reply.push(']');
+        }
+        reply
     }
 }
 
@@ -101,6 +138,8 @@ pub struct Snapshot {
     pub revision: u32,
     pub applied: u32,
     pub gains: Vec<u32>,
+    pub strips: Vec<Strip>,
+    pub inputs: Vec<f32>,
 }
 
 impl Snapshot {
@@ -109,6 +148,10 @@ impl Snapshot {
         if wire.len() > LIMIT {
             return Err(fail());
         }
+        let (wire, details) = match wire.split_once(" strips=[") {
+            Some((base, tail)) => (base, Some(tail.strip_suffix(']').ok_or_else(fail)?)),
+            None => (wire, None),
+        };
         let (fields, levels) = wire.split_once(" gains_permille=[").ok_or_else(fail)?;
         let fields: Vec<_> = fields.split_ascii_whitespace().collect();
         if fields.len() != 6 {
@@ -130,6 +173,25 @@ impl Snapshot {
                 gains.push(gain);
             }
         }
+        let mut strips = Vec::new();
+        let mut inputs = Vec::new();
+        if let Some(list) = details {
+            for part in list.split(", ").filter(|_| !list.is_empty()) {
+                let (word, bits) = part.split_once(':').ok_or_else(fail)?;
+                let raw = |s: &str| u32::from_str_radix(s, 16).map_err(|_| fail());
+                let strip = Strip::from_word(raw(word)?).ok_or_else(fail)?;
+                let peak = f32::from_bits(raw(bits)?);
+                if gains.get(strips.len()) != Some(&strip.gain()) || !peak.is_finite() || peak < 0.
+                {
+                    return Err(fail());
+                }
+                strips.push(strip);
+                inputs.push(peak);
+            }
+            if strips.len() != gains.len() {
+                return Err(fail());
+            }
+        }
         Ok(Self {
             frames: value(0, "frames=")?.parse().map_err(|_| fail())?,
             peak,
@@ -138,6 +200,8 @@ impl Snapshot {
             revision: value(4, "revision=")?.parse().map_err(|_| fail())?,
             applied: value(5, "applied=")?.parse().map_err(|_| fail())?,
             gains,
+            strips,
+            inputs,
         })
     }
 }
@@ -146,6 +210,8 @@ impl Snapshot {
 pub enum Request {
     Status,
     Level(u32, u32),
+    Mixer,
+    Edit(u32, Edit),
     Stop,
 }
 
@@ -155,6 +221,11 @@ impl Request {
             Self::Status => (0u32, 0u32, 0u32),
             Self::Level(i, g) => (1, i, g),
             Self::Stop => (2, 0, 0),
+            Self::Mixer => (3, 0, 0),
+            Self::Edit(port, edit) => {
+                let (op, n) = edit.words();
+                (op, port, n)
+            }
         };
         let mut data = [0; REQUEST];
         data[..4].copy_from_slice(&MAGIC);
@@ -182,7 +253,8 @@ impl Request {
             (0, 0, 0) => Some(Self::Status),
             (1, i, v @ 0..=1000) => Some(Self::Level(i, v)),
             (2, 0, 0) => Some(Self::Stop),
-            _ => None,
+            (3, 0, 0) => Some(Self::Mixer),
+            (kind, i, n) => Edit::decode(kind, n).map(|edit| Self::Edit(i, edit)),
         }
     }
 }
@@ -354,6 +426,8 @@ impl Server {
         let request = Request::decode(&data[..size as usize]);
         let answer = match request {
             Some(Request::Status) => control.report(),
+            Some(Request::Mixer) => control.snapshot(true),
+            Some(Request::Edit(i, edit)) if control.edit(i, edit) => control.snapshot(true),
             Some(Request::Stop) => "stopping".to_owned(),
             Some(Request::Level(i, level)) if control.apply(i, level) => control.report(),
             _ => "invalid request".to_owned(),
@@ -539,6 +613,56 @@ mod tests {
             assert_eq!(control.pending_levels(None, &mut gains), Some(100_000));
             assert_eq!(gains, [50_000 % 1001; 2]);
         });
+    }
+
+    #[test]
+    fn mixer_reports_restore_levels_and_validate_every_control_and_meter() {
+        let control = Control::new(&[600, 200]);
+        for edit in [
+            Edit::Mute(true),
+            Edit::Solo(true),
+            Edit::Invert(true),
+            Edit::Route(1, true),
+            Edit::Balance(-350),
+            Edit::Fader(840),
+        ] {
+            let request = Request::Edit(0, edit);
+            assert_eq!(Request::decode(&request.encode()), Some(request));
+            assert!(control.edit(0, edit));
+        }
+        let before = control.snapshot(true);
+        for invalid in [
+            Edit::Balance(-1001),
+            Edit::Fader(1001),
+            Edit::Route(4, false),
+        ] {
+            assert_eq!(Request::decode(&Request::Edit(1, invalid).encode()), None);
+            assert!(!control.edit(0, invalid));
+        }
+        assert!(!control.edit(2, Edit::Mute(true)));
+        assert_eq!(before, control.snapshot(true));
+        let old = Snapshot::parse(&control.report()).unwrap();
+        assert_eq!(old.gains, [0, 0]);
+        let state = Snapshot::parse(&before).unwrap();
+        assert_eq!(state.gains, [840, 200]);
+        assert!(state.strips[0].muted() && state.strips[0].solo());
+        assert_eq!(state.strips[0].balance(), -350);
+        assert!(control.edit(0, Edit::Mute(false)));
+        assert_eq!(Snapshot::parse(&control.report()).unwrap().gains, [840, 0]);
+        for bad in [
+            "",
+            "400:0",
+            "34a:0, c8:7fc00000",
+            "ffffffff:0, c8:0",
+            "34a:0, c8:0, c8:0",
+        ] {
+            let base = before.split_once(" strips=[").unwrap().0;
+            assert!(Snapshot::parse(&format!("{base} strips=[{bad}]")).is_err());
+        }
+        let many = Control::new(&[1000; 64]);
+        let reply = many.snapshot(true);
+        assert!(reply.len() < LIMIT);
+        assert_eq!(Snapshot::parse(&reply).unwrap().strips.len(), 64);
     }
 
     #[test]

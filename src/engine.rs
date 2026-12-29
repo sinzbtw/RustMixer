@@ -232,6 +232,9 @@ pub fn run_instrumented<T>(
     control: &Control,
     begin: impl Fn() -> Result<T>,
 ) -> Result<Stats> {
+    if config.inputs.len() != control.input_peaks.len() {
+        return Err(invalid("Control port count must match the stream group"));
+    }
     let first = Monitor::routes()?;
     let group = Group::bind(config, &first)?;
     let mut monitor = Some(first);
@@ -261,6 +264,9 @@ pub fn run_instrumented<T>(
                     stats.gaps += 1;
                     control.gaps.store(stats.gaps, Release);
                     control.peak.store(0, Relaxed);
+                    for meter in &control.input_peaks {
+                        meter.store(0, Relaxed);
+                    }
                 }
                 let expires = group
                     .deadline
@@ -379,10 +385,8 @@ impl Session {
             let mut frames = 0;
             if let Some(mixer) = &mut mix {
                 if let Some(version) = control.pending_levels(applied, &mut levels) {
-                    for (i, &value) in levels.iter().enumerate() {
-                        if mixer.set_gain(i, value as f32 / 1000., ramp).is_err() {
-                            return Err(Error::from_hresult(E_UNEXPECTED));
-                        }
+                    if mixer.apply_strips(&levels, ramp).is_err() {
+                        return Err(Error::from_hresult(E_UNEXPECTED));
                     }
                     applied = Some(version);
                     control.applied.store(version as u32, Release);
@@ -441,6 +445,9 @@ impl Session {
                     }
                     stats.peak = stats.peak.max(mixer.stats.peak);
                     control.peak.store(mixer.stats.peak.to_bits(), Relaxed);
+                    for (i, meter) in control.input_peaks.iter().enumerate() {
+                        meter.store(mixer.input_peak(i).to_bits(), Relaxed);
+                    }
                     stats.produced_frames += n as u64;
                     frames -= n;
                 }

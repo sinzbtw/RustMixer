@@ -1,5 +1,6 @@
 //! Stage 1 bounded, single-thread FIFOs for the shared WASAPI event loop.
 use crate::graph::{Invalid, Plan, SendLevel};
+use crate::strip::Strip;
 use std::collections::VecDeque;
 
 pub const BLOCK: usize = 128;
@@ -8,10 +9,11 @@ pub const STEREO: usize = 2;
 struct Port {
     fifo: VecDeque<[f32; 2]>,
     capacity: usize,
-    current: f32,
-    target: f32,
+    current: [f32; 4],
+    target: [f32; 4],
     ramp: usize,
-    step: f32,
+    step: [f32; 4],
+    input_peak: f32,
     running: bool,
 }
 
@@ -71,10 +73,11 @@ impl Mixer {
             ports.push(Port {
                 fifo,
                 capacity,
-                current: 0.,
-                target: 0.,
+                current: [0.; 4],
+                target: [0.; 4],
                 ramp: 0,
-                step: 0.,
+                step: [0.; 4],
+                input_peak: 0.,
                 running: false,
             });
         }
@@ -93,11 +96,41 @@ impl Mixer {
         if !gain.is_finite() || !(0.0..=1.).contains(&gain) || transition == 0 {
             return Err(Invalid::InvalidGain);
         }
+        self.set_matrix(index, [gain, 0., 0., gain], transition)
+    }
+
+    pub fn input_peak(&self, port: usize) -> f32 {
+        self.ports[port].input_peak
+    }
+
+    /// The complete revision arrives in preallocated scratch. Derive solo once
+    /// for the whole mix, then ramp every changed send from its current value.
+    pub fn apply_strips(&mut self, levels: &[u32], ramp: usize) -> Result<(), Invalid> {
+        if levels.len() != self.ports.len() || ramp == 0 {
+            return Err(Invalid::Size);
+        }
+        let mut any_solo = false;
+        for &word in levels {
+            any_solo |= Strip::from_word(word).ok_or(Invalid::InvalidGain)?.solo();
+        }
+        for (i, &word) in levels.iter().enumerate() {
+            let state = Strip::from_word(word).ok_or(Invalid::InvalidGain)?;
+            self.set_matrix(i, state.coefficients(any_solo), ramp)?;
+        }
+        Ok(())
+    }
+
+    fn set_matrix(
+        &mut self,
+        index: usize,
+        target: [f32; 4],
+        transition: usize,
+    ) -> Result<(), Invalid> {
         let p = self.ports.get_mut(index).ok_or(Invalid::InvalidPort)?;
-        if gain != p.target {
-            p.target = gain;
+        if target != p.target {
+            p.target = target;
             p.ramp = transition;
-            p.step = (gain - p.current) / transition as f32;
+            p.step = std::array::from_fn(|i| (target[i] - p.current[i]) / transition as f32);
         }
         Ok(())
     }
@@ -143,6 +176,9 @@ impl Mixer {
             return Err(Invalid::Size);
         }
         self.stats.peak = 0.;
+        for port in &mut self.ports {
+            port.input_peak = 0.;
+        }
         for chunk in destination.chunks_mut(BLOCK * STEREO) {
             let frames = chunk.len() / STEREO;
             for (index, p) in self.ports.iter_mut().enumerate() {
@@ -164,16 +200,20 @@ impl Mixer {
                             [0., 0.]
                         }
                     };
+                    p.input_peak = p.input_peak.max(l.abs()).max(r.abs());
                     if p.ramp != 0 {
                         p.ramp -= 1;
-                        p.current = if p.ramp == 0 {
-                            p.target
+                        if p.ramp == 0 {
+                            p.current = p.target;
                         } else {
-                            p.current + p.step
-                        };
+                            for (current, step) in p.current.iter_mut().zip(p.step) {
+                                *current += step;
+                            }
+                        }
                     }
-                    lanes[i] = l * p.current;
-                    lanes[BLOCK + i] = r * p.current;
+                    let [ll, rl, lr, rr] = p.current;
+                    lanes[i] = l * ll + r * rl;
+                    lanes[BLOCK + i] = l * lr + r * rr;
                 }
             }
             let mixed = self.plan.process(&self.block)?;
@@ -248,6 +288,95 @@ mod tests {
         assert_eq!(m.queued(0), 0);
         assert!(m.set_gain(0, f32::NAN, 10).is_err());
         assert!(m.enqueue(0, Some(&[]), 2, 1).is_err());
+    }
+
+    #[test]
+    fn strips_keep_routes_and_faders_independent_during_solo_and_mute() {
+        use crate::strip::Edit::*;
+        let mut m = Mixer::prepare(&[8, 8]).unwrap();
+        let a = Strip::new(500).unwrap();
+        let b = Strip::new(1000).unwrap();
+        let mut render = |first: Strip, second: Strip| {
+            m.apply_strips(&[first.word(), second.word()], 1).unwrap();
+            m.enqueue(0, Some(&[0.5, -0.25]), 2, 1).unwrap();
+            m.enqueue(1, Some(&[0.25]), 1, 1).unwrap();
+            let mut result = [0.; 2];
+            m.render(&mut result).unwrap();
+            assert_eq!(m.input_peak(0), 0.5);
+            result
+        };
+        assert_eq!(render(a, b), [0.5, 0.125]);
+        let solo = a.edit(Solo(true)).unwrap();
+        assert_eq!(render(solo, b), [0.25, -0.125]);
+        let muted = solo.edit(Mute(true)).unwrap();
+        assert_eq!(render(muted, b), [0., 0.]);
+        let restored = muted.edit(Fader(750)).unwrap().edit(Mute(false)).unwrap();
+        assert_eq!(render(restored, b), [0.375, -0.1875]);
+        let swap = [false, true, true, false]
+            .into_iter()
+            .enumerate()
+            .fold(solo, |s, (i, on)| s.edit(Route(i as u32, on)).unwrap());
+        assert_eq!(render(swap, b), [-0.125, 0.25]);
+        assert_eq!(render(swap.edit(Balance(1000)).unwrap(), b), [-0.125, 0.]);
+        assert_eq!(render(swap.edit(Invert(true)).unwrap(), b), [0.125, -0.25]);
+        assert_eq!(render(solo, b.edit(Solo(true)).unwrap()), [0.5, 0.125]);
+    }
+
+    #[test]
+    fn all_sixteen_stereo_routes_follow_output_row_order() {
+        use crate::strip::Edit::{Balance, Route};
+        let mut mixer = Mixer::prepare(&[8]).unwrap();
+        let mut state = Strip::new(1000).unwrap();
+        for change in 0..1000 {
+            let mask = change % 16;
+            for crosspoint in 0..4 {
+                state = state
+                    .edit(Route(crosspoint, mask & (1 << crosspoint) != 0))
+                    .unwrap();
+            }
+            let balance = [-1000, 0, 1000][change as usize % 3];
+            state = state.edit(Balance(balance)).unwrap();
+            mixer.apply_strips(&[state.word()], 2).unwrap();
+            mixer
+                .enqueue(0, Some(&[0.25, -0.125, 0.25, -0.125]), 2, 2)
+                .unwrap();
+            let mut pair = [0.; 4];
+            mixer.render(&mut pair).unwrap();
+            let left = if balance == 1000 { 0. } else { 0.25 };
+            let right = if balance == -1000 { 0. } else { -0.125 };
+            assert_eq!(
+                pair[2],
+                left * (mask & 1) as f32 + right * ((mask >> 1) & 1) as f32
+            );
+            assert_eq!(
+                pair[3],
+                left * ((mask >> 2) & 1) as f32 + right * ((mask >> 3) & 1) as f32
+            );
+        }
+        assert_eq!(mixer.stats.missed + mixer.stats.discarded, 0);
+    }
+
+    #[test]
+    fn routing_ramps_cross_block_boundaries_and_invalid_changes_are_atomic() {
+        let mut m = Mixer::prepare(&[4, 4]).unwrap();
+        m.apply_strips(&[1000, 0], 1).unwrap();
+        assert!(m.apply_strips(&[0, 1001], 1).is_err());
+        m.enqueue(0, Some(&[1., 1.]), 1, 2).unwrap();
+        m.enqueue(1, None, 1, 2).unwrap();
+        let mut out = [0.; 2];
+        m.render(&mut out).unwrap();
+        assert_eq!(out, [1., 1.]);
+        let left = Strip::new(1000)
+            .unwrap()
+            .edit(crate::strip::Edit::Route(3, false))
+            .unwrap();
+        m.apply_strips(&[left.word(), 0], 2).unwrap();
+        m.render(&mut out).unwrap();
+        assert_eq!(out, [1., 0.5]);
+        m.enqueue(0, Some(&[1.]), 1, 1).unwrap();
+        m.enqueue(1, None, 1, 1).unwrap();
+        m.render(&mut out).unwrap();
+        assert_eq!(out, [1., 0.]);
     }
 
     #[test]

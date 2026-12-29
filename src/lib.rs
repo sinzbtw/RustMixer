@@ -5,4 +5,5 @@ pub mod engine;
 pub mod graph;
 pub mod lab;
 pub mod mix;
+pub mod strip;
 pub mod wasapi;

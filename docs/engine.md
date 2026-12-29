@@ -41,6 +41,31 @@ The IPC thread marks a gain update in progress before writing a port and publish
 
 Tests cover a suspended writer, coalesced commands, reopening and 100,000 interleaved updates. The two-loopback allocator check at 48 kHz produced 1,439,520 frames in 30 s with zero observed allocator calls, losses, timeouts or deadline misses. Processing p99 was 21 µs and maximum 87 µs. The source peak was zero. A separate single-port recovery test with one injected failure produced 235,200 frames, one retry and the expected gap.
 
+## Live input strips
+
+Open the Slint client with `--engine` and the verified PID. The input number follows startup order. CLI indices are zero-based. Use analysis mode to inspect the bus without audible playback. Every strip controls a real mono or stereo FIFO in the engine. The input meters read pre-fader sample peaks. The stereo meter reads the mixed bus before hard clipping. A meter shows the most recent service result. A transient shorter than the display interval can be missed.
+
+The mixer and matrix share one revision. Gain spans 0–1000 per thousand. Mute takes priority over Solo and keeps the stored gain editable. Multiple soloed inputs can play together. Clearing the last solo restores the other inputs. Invert reverses polarity. Balance attenuates the opposite input side by up to 100%. For each send the first letter is the source side, the second the destination. The initial routes are LL and RR. Sends sum without automatic normalization. Sending both sides to one output can clip. A mono source feeds both input lanes.
+
+```powershell
+$engine = './target/release/rustmixer-engine.exe'
+& $engine mixer $engineId
+& $engine mute $engineId 0 on
+& $engine balance $engineId 0 -350
+& $engine route $engineId 0 rl on
+& $engine route $engineId 0 rl off
+& $engine balance $engineId 0 0
+& $engine mute $engineId 0 off
+```
+
+Each accepted edit changes a single field. At the next service boundary the engine derives the solo set and applies one validated revision. The four sends ramp over 5 ms without rebuilding the plan, allocating scratch or reopening a stream. A reopened stream group receives the current settings. The state belongs to the engine process for its lifetime. Persisted profiles, more than one independently configurable output bus, pre/post selection, multichannel layouts beyond stereo and the node editor remain open.
+
+### Strip verification
+
+Local release build on Windows 11 x64. Synthetic mono and stereo unit tests send distinct left and right values through the real matrix. They cover all 16 crosspoint masks, 1,000 live revisions at three balance positions, concurrent solo, mute priority, a fader change under mute, polarity, ramp continuity across calls and atomic rejection of invalid input. The signed balance encoding round-trips all 2,001 positions. The [instrumented mixer test](../tests/rt_memory.rs) changed controls on 4,096 iterations with zero observed GlobalAlloc operations. The fixed two-output send table stays allocated throughout. These edits exercise the stereo plan. The multi-bus rebuild criterion in [03.01](issues/03.01.md) still needs independent evidence.
+
+Two existing software loopbacks at 48 kHz in local analysis mode produced 1,439,040 frames over 30 s. The WASAPI loop made zero observed Rust heap calls. Processing p99 was 31 µs, max 109 µs at a 10 ms period. Zero timeouts, gaps, losses and overruns. Compared with the previous [30 s control](#memory-and-endurance), p99 rose by 1 µs and the maximum fell by 20 µs. Both are individual observations under silence. They lack a matched active-source series and physical round-trip measurement.
+
 ## Engine memory when opening devices
 
 The Slint client requests peak meters on all active ports for display. The engine and single-stream diagnostics resolve routes without activating meters on unrelated ports. Selected routes retain ID, direction and format checks and WASAPI activation.
@@ -88,7 +113,7 @@ Windows 11 x64, shared 48 kHz, two channels. Tested physical capture and outputs
 
 ### Slint client and continuity
 
-Launch the engine in analysis mode and run `./target/release/slint-lab.exe --engine $engineId` in a second terminal in the same logon session. Port order matches launch order. Gain is linear in thousandths. Mute sets 0. Restore by entering the previous value. The window shows the shared bus peak, accepted and applied revisions and counters. Losing the process disables editing. Reconnect queries the PID again. Input levels are not persisted. Without --engine the client diagnoses endpoints with local thresholds.
+Launch the engine in analysis mode and run `./target/release/slint-lab.exe --engine $engineId` in a second terminal in the same logon session. Port order matches launch order. Gain is linear in thousandths. Mute and Solo preserve the fader value. The window shows the shared bus peak, accepted and applied revisions and counters. Losing the process disables editing. Reconnect queries the PID again. Input levels are not persisted. Without --engine the client diagnoses endpoints with local thresholds.
 
 A worker thread reads the data. The command queue holds eight entries and the reply channel holds one snapshot. Reject wrong lengths, unknown versions, NaN, invalid counts or array sizes. Only changed fields update the model. Poll every 80 ms. When a query or command reply enters the queue, the worker invokes a Slint callback via a weak handle. The UI reads the ready snapshot immediately. Only a poll reply clears the pending poll flag. Channel capacity bounds pending notifications. Minimized windows stop polling while RT continues. The renderer performs no pipe I/O.
 

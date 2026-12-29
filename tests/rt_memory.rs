@@ -1,5 +1,6 @@
 //! Instrument only the test executable. No allocator hooks in normal builds.
 use rustmixer_lab::mix::Mixer;
+use rustmixer_lab::strip::{Edit, Strip};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
@@ -59,8 +60,19 @@ fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
 
         for n in 0..4096 {
             let frames = [1, 127, 128, 129, 480][n % 5];
-            mixer.set_gain(0, (n % 2) as f32, 240).unwrap();
-            mixer.set_gain(1, 0.5, 240).unwrap();
+            let a = Strip::new((n % 1001) as u32)
+                .unwrap()
+                .edit(Edit::Solo(n % 11 == 0))
+                .unwrap()
+                .edit(Edit::Balance((n % 2001) as i32 - 1000))
+                .unwrap();
+            let b = Strip::new(500)
+                .unwrap()
+                .edit(Edit::Mute(n % 3 == 0))
+                .unwrap()
+                .edit(Edit::Route(2, n % 7 == 0))
+                .unwrap();
+            mixer.apply_strips(&[a.word(), b.word()], 240).unwrap();
             mixer.enqueue(0, Some(&mono[..frames]), 1, frames).unwrap();
             let packet = (n % 7 != 0).then_some(&stereo[..frames * 2]);
             mixer.enqueue(1, packet, 2, frames).unwrap();

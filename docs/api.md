@@ -12,7 +12,23 @@
 
 The server opens a local RustMixer.v1.PID named pipe with a DACL for the current logon SID and PIPE_REJECT_REMOTE_CLIENTS. It requests the first instance. The client compares the PID with the pipe owner and opens without permitting impersonation. One request per connection. Exchanges have a bounded timeout. Never send PCM, configurations, credentials or personal information.
 
-Each message contains 16 bytes. Four ASCII bytes RM01 precede three little-endian u32 words. Status uses 0/0/0, gain uses 1/port/permille in 0–1000 and stop uses 2/0/0. Reject unknown versions, incorrect lengths, invalid gains and indices. The local UTF-8 reply is limited to 4096 bytes. Setting levels is idempotent by value. The revision and applied counters differ until processing catches up. Snapshot fields are read individually. [Example](engine.md).
+Each message contains 16 bytes. Four ASCII bytes RM01 precede three little-endian u32 words. Status uses 0/0/0, gain uses 1/port/permille in 0–1000 and stop uses 2/0/0. Additional opcodes are listed below. Reject unknown versions, incorrect lengths, invalid gains and indices. The local UTF-8 reply is limited to 4096 bytes. Setting levels is idempotent by value. The revision and applied counters differ until processing catches up. Snapshot fields are read individually. [Example](engine.md).
+
+## Stereo strip extensions
+
+Requests keep the existing message length and little-endian word order. Legacy status reports the gain after mute and solo gating. The gain command updates the stored fader even while muted. Mixer clients request the extended reply. No control selects a new endpoint, enables output or starts recording.
+
+| Kind | Port | Value |
+|---|---|---|
+| 3 | 0 | 0 requests a mixer snapshot |
+| 4 | Input | Fader in 0–1000 |
+| 5–7 | Input | Mute, solo, invert respectively. Each accepts 0 or 1 |
+| 8–11 | Input | LL, RL, LR, RR sends in output-row order. Each accepts 0 or 1 |
+| 12 | Input | Balance plus 1000, from 0 through 2000 inclusive |
+
+The extended reply reports saved gains and appends `strips=[word:peak, ...]` in input order. Both fields are hexadecimal u32. The strip word encodes gain in bits 0–9, mute/solo/invert in 10–12, route bits XOR 9 in 13–16 and signed two's-complement balance in 17–27. Bits 28–31 are reserved and must be zero. The peak uses finite nonnegative f32 bits. Reject out-of-range fields, inconsistent counts or mismatched gain values. [CLI and behavior](engine.md#live-input-strips).
+
+Ports are zero-based within the running engine. Use `mixer PID` to read all strip flags. The extended replies preserve the fader while muted or excluded by solo. Controls carry absolute values. Changing one route preserves the other sends. Status and gain keep their existing wire shape. Revisions acknowledge targets, and the DSP smooths the change separately. Peak samples are instantaneous and independent of control revisions. The IPC payload contains no device names or PCM.
 
 ## Full IPC design
 
