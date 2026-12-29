@@ -111,6 +111,21 @@ Windows 11 x64, shared 48 kHz, two channels. Tested physical capture and outputs
 
 ## Measurement limitations
 
+### Live stereo mixer verification
+
+Local release build. [Two-port session](../tools/mixer-session.ps1) on two explicitly selected 48 kHz software loopbacks, analysis mode only. Launch the release engine and Slint build via `./tools/mixer-session.ps1 -Loopback $ids -Run local-strips-01` after selecting the two local IDs in `$ids`. Use a new case name per run. The control script sends 11 absolute edits, checks both wire layouts and requires an applied revision in the native client's trace. The script checks frame progress after the Slint client exits. The run confirmed revision 11 in 44 client updates, restored the first fader at 750 after unmute, retained 500 on the other and processed 276,960 frames in 5.809 s. No xruns, gaps or service overruns. At a 10 ms period, service p99 was 29 µs and maximum 51 µs. Peak was zero.
+
+A separate run on the same type of bench processed 8,671,200 frames in 180.702 s. Two concurrent Slint PID clients received revisions 4 and 7 after external control messages. Their individual traces contained 553 and 17 reports of revision 4, then 551 and 81 reports of revision 7 respectively. Status advanced after the second client closed. The stored gain of input 0 changed from 500 to 875 while muted and survived unmute. Engine p99 25 µs, maximum 170 µs. The signal was silent. There were zero xruns, gaps, timeouts, dropped packets or service calls over period. This covers model delivery from a common server under silence. It leaves visual confirmation of mouse interaction, accessibility, peak behavior under nonzero input and timing of presentation open.
+
+[Current process counters](results/stage1-mixer-strips.csv) and [earlier remote controls](results/stage1-slint-remote.csv) on this PC. One release window and engine, two inputs, analysis, 48 kHz. The client polled every 80 ms with local IPC tracing. Values are duration-weighted means from the [offline report](performance.md#automated-process-report). Memory units are MiB. Private Bytes is commit. Private WS is resident private memory.
+
+| Run | Samples | Time (s) | CPU (%) | WS | Private WS | Private Bytes |
+|---|---:|---:|---:|---:|---:|---:|
+| Earlier client | 40 | 60.55 | 0.19357 | 34.49 | 5.78 | 7.12 |
+| Stereo mixer | 41 | 61.17 | 0.17245 | 35.28 | 6.65 | 7.95 |
+
+WS increased by 0.79 MiB, Private WS by 0.87 MiB and private commit by 0.83 MiB in these short observations. The WS maximum reached 35.32 MiB. The two processes alone exceed the 16,000,000-byte WS limit. Investigate retained strip delegates, renderer mappings and per-poll allocations. The extended window run delivered 908 updates, p99 worker-to-model 27.566 ms. The engine produced 3,541,920 frames with no reported losses. Full verification still needs active signals, driver and service attribution, GPU, ETW, multiple displays and the full repeat protocol.
+
 ### Slint client and continuity
 
 Launch the engine in analysis mode and run `./target/release/slint-lab.exe --engine $engineId` in a second terminal in the same logon session. Port order matches launch order. Gain is linear in thousandths. Mute and Solo preserve the fader value. The window shows the shared bus peak, accepted and applied revisions and counters. Losing the process disables editing. Reconnect queries the PID again. Input levels are not persisted. Without --engine the client diagnoses endpoints with local thresholds.

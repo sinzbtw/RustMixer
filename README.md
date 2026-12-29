@@ -56,7 +56,7 @@ $engineId = Read-Host 'Engine PID'
 ./target/release/slint-lab.exe --engine $engineId
 ```
 
-The faders in this window control the actual mix. The mix peak meter, processed frame count, buffer errors and applied control revision come from the engine. Closing the window detaches this client. The engine continues until the time limit or an explicit stop command. To check progress from the terminal, run `./target/release/rustmixer-engine.exe status $engineId`.
+Select **Mixer** to adjust input gain, balance, polarity, Mute and Solo. Mute preserves the fader setting. **Matrix** controls the four stereo sends from each input to the shared bus. The meters show input levels before the faders and the mixed bus peak. Both views share the running engine. Closing the window detaches the client. The engine continues until its time limit or an explicit stop command. Check the counters with `./target/release/rustmixer-engine.exe status $engineId`. [Strip controls and limitations](docs/engine.md#live-input-strips).
 
 ## Use the Slint monitor
 

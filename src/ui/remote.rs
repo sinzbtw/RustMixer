@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Slint control surface for an already-running process. The UI never opens WASAPI here.
 use rustmixer_lab::control::{Request, Snapshot, send};
+use rustmixer_lab::strip::Edit;
 use slint::{ComponentHandle, Model, Timer, TimerMode, VecModel};
 use std::{
     cell::Cell,
@@ -14,20 +15,76 @@ slint::slint! {
     #[edition = "1.19"]
     import { Slider, ListView, Button } from "std-widgets.slint";
 
+    export struct Channel {
+        gain: int, balance: int, muted: bool, solo: bool, inverted: bool,
+        ll: bool, rl: bool, lr: bool, rr: bool, suppressed: bool,
+    }
+
+    component Meter inherits Rectangle {
+        in property <int> db: -60;
+        height: 6px; border-radius: 3px; clip: true;
+        background: #344150;
+        Rectangle {
+            width: parent.width * clamp(root.db + 60, 0, 60) / 60;
+            background: root.db >= 0 ? #ff875f : (root.db >= -6 ? #ffc069 : #45d5b2);
+        }
+    }
+
+    component Switch inherits Rectangle {
+        in property <string> label;
+        in property <bool> active;
+        in property <bool> enabled;
+        in property <color> accent: #3fd8b5;
+        callback switch-now();
+        forward-focus: keys;
+        height: 34px;
+        border-radius: 5px;
+        background: !root.enabled ? #262e39 : root.active ? root.accent : hit.has-hover ? #394859 : #273341;
+        border-width: keys.has-focus ? 2px : 1px;
+        border-color: keys.has-focus ? #eff6ff : root.active ? root.accent : #405266;
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-checkable: true;
+        accessible-checked: root.active;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { if (root.enabled) {root.switch-now();} }
+        Text {
+            text: root.label; horizontal-alignment: center; vertical-alignment: center;
+            color: !root.enabled ? #8997a4 : root.active ? #101923 : #e5eef8;
+            font-weight: 700; font-size: 13px; overflow: elide;
+        }
+        keys := FocusScope {
+            enabled: root.enabled;
+            key-pressed(e) => {
+                if (e.text == Key.Return || e.text == " ") {
+                    root.switch-now();
+                    return accept;
+                }
+                return reject;
+            }
+        }
+        hit := TouchArea {
+            enabled: root.enabled;
+            clicked => {keys.focus(); root.switch-now();}
+        }
+    }
+
     export component EngineWindow inherits Window {
         title: @tr("RustMixer  /  Engine");
-        preferred-width: 610px;
-        preferred-height: 510px;
-        min-width: 465px;
-        min-height: 340px;
+        preferred-width: 790px;
+        preferred-height: 666px;
+        min-width: 590px;
+        min-height: 460px;
         background: #10141b;
         in property <string> state;
         in property <string> totals;
         in property <string> progress;
         in property <int> db: -60;
         in property <bool> connected;
-        in property <[int]> gains;
-        callback commit(int,int);
+        in property <[Channel]> channels;
+        in property <[int]> peaks;
+        private property <bool> matrix;
+        callback commit(int,int,int);
         callback refresh();
         callback reply-ready();
         VerticalLayout {
@@ -55,26 +112,79 @@ slint::slint! {
                     }
                 }
             }
-            Text { text: @tr("Input gain"); color: #dfe9f8; font-weight: 700; font-size: 17px; height: 26px; }
-            if root.gains.length == 0: Text {
+            HorizontalLayout {
+                height: 36px;
+                spacing: 6px;
+                Text { text: root.matrix ? @tr("Routing matrix") : @tr("Input strips"); color: #e4edf6; font-weight: 700; font-size: 17px; vertical-alignment: center; }
+                Switch {width: 94px; label: @tr("Mixer"); active: !root.matrix; enabled: true; switch-now => {root.matrix = false;} }
+                Switch {width: 94px; label: @tr("Matrix"); active: root.matrix; enabled: true; switch-now => {root.matrix = true;} }
+            }
+            if root.channels.length == 0: Text {
                 text: root.connected ? @tr("No capture ports") : @tr("Waiting for engine");
                 color: #b5c8da; horizontal-alignment: center;
             }
-            if root.gains.length > 0: ListView {
+            if root.channels.length > 0: ListView {
                 content-width: self.visible-width;
-                for gain[i] in root.gains: Rectangle {
-                    height: 70px;
-                    HorizontalLayout {
-                        padding-right: 16px;
-                        spacing: 14px;
-                        Text {width: 76px; text: @tr("In {}", i + 1); color: #dfe9f8; }
-                        fader := Slider {
-                            minimum: 0; maximum: 1000; value: gain;
-                            enabled: root.connected;
-                            released(n) => { root.commit(i,round(n)); }
+                for row[i] in root.channels: Rectangle {
+                    height: root.matrix ? 103px : 148px;
+                    VerticalLayout {
+                        padding-top: 8px; padding-bottom: 12px; padding-right: 16px; spacing: 7px;
+                        HorizontalLayout {
+                            height: 22px; spacing: 14px;
+                            Text {width: 100px; text: @tr("Input {}", i + 1); color: #e6edf6; font-size: 15px; font-weight: 700; vertical-alignment: center;}
+                            Meter { db: root.connected ? root.peaks[i] : -60; }
+                            Text {width: 98px; text: !root.connected ? "—" : root.peaks[i] <= -60 ? @tr("≤ −60 dBFS") : root.peaks[i] + " dBFS";
+                                horizontal-alignment: right; vertical-alignment: center; color: #a2bbd3; }
                         }
-                        Text {width: 70px; text: round(fader.value) / 10 + " %"; color: #dfe9f8; horizontal-alignment: right; }
-                        Button {text: @tr("Mute"); enabled: root.connected && gain > 0; clicked => {root.commit(i,0);} }
+                        if !root.matrix: HorizontalLayout {
+                            spacing: 9px;
+                            Text {width: 46px; text: @tr("Gain"); color: #b6c9df; vertical-alignment: center;}
+                            fader := Slider {
+                                minimum: 0; maximum: 1000; value: row.gain;
+                                enabled: root.connected; accessible-label: @tr("Input {} gain", i + 1);
+                                released(n) => {root.commit(i,4,round(n));}
+                            }
+                            Text {width: 68px; text: round(fader.value) / 10 + " %"; color: #dfe9f8; vertical-alignment: center; horizontal-alignment: right;}
+                            Switch {
+                                width: 86px; label: row.muted ? @tr("Unmute") : @tr("Mute");
+                                enabled: root.connected; active: row.muted; accent: #ff947c;
+                                switch-now => { root.commit(i,5,row.muted ? 0 : 1); }
+                            }
+                            Switch {
+                                width: 64px; label: @tr("Solo"); active: row.solo; accent: #ffca67; enabled: root.connected;
+                                switch-now => {root.commit(i,6,row.solo ? 0 : 1);}
+                            }
+                        }
+                        if !root.matrix: HorizontalLayout {
+                            spacing: 9px;
+                            Text {width: 72px; text: @tr("Balance"); color: #b6c9df; vertical-alignment: center;}
+                            pan := Slider {
+                                minimum: -1000; maximum: 1000; value: row.balance;
+                                enabled: root.connected; accessible-label: @tr("Input {} balance", i + 1);
+                                released(n) => {root.commit(i,12,1000 + round(n));}
+                            }
+                            Text {
+                                width: 65px; color: #dfe9f8; horizontal-alignment: right; vertical-alignment: center;
+                                text: round(pan.value) == 0 ? @tr("C") : pan.value < 0 ? @tr("L {}",round(-pan.value/10)) : @tr("R {}",round(pan.value/10));
+                            }
+                            Button {text: @tr("Center"); enabled: root.connected && row.balance != 0; clicked => {root.commit(i,12,1000);} }
+                            Switch {
+                                width: 75px; label: @tr("Invert"); active: row.inverted; enabled: root.connected;
+                                switch-now => {root.commit(i,7,row.inverted ? 0 : 1);}
+                            }
+                        }
+                        if root.matrix: HorizontalLayout {
+                            spacing: 7px;
+                            Switch {label: @tr("L → L"); active: row.ll; enabled: root.connected; switch-now => {root.commit(i,8,row.ll ? 0 : 1);} }
+                            Switch {label: @tr("R → L"); active: row.rl; enabled: root.connected; switch-now => {root.commit(i,9,row.rl ? 0 : 1);} }
+                            Switch {label: @tr("L → R"); active: row.lr; enabled: root.connected; switch-now => {root.commit(i,10,row.lr ? 0 : 1);} }
+                            Switch {label: @tr("R → R"); active: row.rr; enabled: root.connected; switch-now => {root.commit(i,11,row.rr ? 0 : 1);} }
+                        }
+                        Text {
+                            height: 16px; font-size: 12px; color: row.suppressed ? #ffbf8e : #96b1c9;
+                            text: row.muted ? @tr("Muted") : row.suppressed ? @tr("Excluded by solo") : !row.ll && !row.rl && !row.lr && !row.rr ? @tr("No active sends") : @tr("To stereo bus");
+                        }
+                        Rectangle { height: 1px; background: #2b3644; }
                     }
                 }
             }
@@ -89,13 +199,15 @@ slint::slint! {
 
 enum Signal {
     Poll,
-    Set(u32, u32),
+    Set(u32, Edit),
 }
 
 pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Error>> {
     let ui = EngineWindow::new()?;
-    let ports = Rc::new(VecModel::<i32>::default());
-    ui.set_gains(ports.clone().into());
+    let ports = Rc::new(VecModel::<Channel>::default());
+    let peaks = Rc::new(VecModel::<i32>::default());
+    ui.set_channels(ports.clone().into());
+    ui.set_peaks(peaks.clone().into());
     ui.set_state(format!("PID {pid} · Connecting").into());
     let (tx, rx) = mpsc::sync_channel(8);
     let (events, responses) = mpsc::sync_channel(1);
@@ -109,8 +221,8 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
                 let started = std::time::Instant::now();
                 let polling = matches!(action, Signal::Poll);
                 let request = match action {
-                    Signal::Set(i, value) => Request::Level(i, value),
-                    Signal::Poll => Request::Status,
+                    Signal::Set(i, edit) => Request::Edit(i, edit),
+                    Signal::Poll => Request::Mixer,
                 };
                 let reply = send(pid, request).and_then(|s| Snapshot::parse(&s));
                 // The single-slot reply channel also bounds pending wakeups.
@@ -127,12 +239,15 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
     let connected = Rc::new(Cell::new(false));
     let submit = tx.clone();
     let manual = ui.as_weak();
-    ui.on_commit(move |i, value| {
+    ui.on_commit(move |i, op, value| {
         let view = manual.unwrap();
-        if i < 0 || !(0..=1000).contains(&value) {
+        let Some(edit) = Edit::decode(op as u32, value as u32) else {
+            return;
+        };
+        if i < 0 || !view.get_connected() {
             return;
         }
-        if let Err(e) = submit.try_send(Signal::Set(i as u32, value as u32)) {
+        if let Err(e) = submit.try_send(Signal::Set(i as u32, edit)) {
             view.set_progress(
                 match e {
                     TrySendError::Full(_) => "Queue full. Retry the adjustment.",
@@ -173,12 +288,36 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
                         view.set_connected(true);
                         view.set_state(format!("Connected  ·  PID {pid}").into());
                     }
-                    if ports.row_count() != snapshot.gains.len() {
-                        ports.set_vec(snapshot.gains.iter().map(|&n| n as i32).collect::<Vec<_>>());
+                    let any_solo = snapshot.strips.iter().any(|s| s.solo());
+                    let rows = snapshot.strips.iter().map(|s| {
+                        let routes = s.routes();
+                        Channel {
+                            gain: s.gain() as i32,
+                            balance: s.balance(),
+                            muted: s.muted(),
+                            solo: s.solo(),
+                            inverted: s.inverted(),
+                            ll: routes & 1 != 0,
+                            rl: routes & 2 != 0,
+                            lr: routes & 4 != 0,
+                            rr: routes & 8 != 0,
+                            suppressed: any_solo && !s.solo(),
+                        }
+                    });
+                    let readings = snapshot
+                        .inputs
+                        .iter()
+                        .map(|&v| rustmixer_lab::audio::level(v).unwrap_or(-60));
+                    if ports.row_count() != snapshot.strips.len() {
+                        peaks.set_vec(readings.collect::<Vec<_>>());
+                        ports.set_vec(rows.collect::<Vec<_>>());
                     } else {
-                        for (i, &v) in snapshot.gains.iter().enumerate() {
-                            if ports.row_data(i) != Some(v as i32) {
-                                ports.set_row_data(i, v as i32);
+                        for (i, (channel, level)) in rows.zip(readings).enumerate() {
+                            if ports.row_data(i) != Some(channel.clone()) {
+                                ports.set_row_data(i, channel);
+                            }
+                            if peaks.row_data(i) != Some(level) {
+                                peaks.set_row_data(i, level);
                             }
                         }
                     }
