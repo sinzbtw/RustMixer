@@ -1,5 +1,15 @@
 # System devices and distribution costs
 
+## Local WaveRT build
+
+[Task 02.02](issues/02.02.md) uses our own [PortCls adapter](../driver/adapter.cpp). One explicitly provisioned adapter represents a cable. Its WaveRT render and capture miniports share a clock and two independent cyclic buffers. Each direction has its own topology filter and bridge connection. The initial format is stereo 16-bit PCM at 48 kHz. The cyclic mappings use PortCls pages. The position callback advances both directions together and returns the last published offset on contention. A stopped sender supplies digital silence. The transport counts missed frames on long gaps and bounds copies by the shorter ring and 10 ms. Normal mix buses have no path to instantiate this adapter.
+
+Run `./driver/build.ps1` in PowerShell 7 on a local x64 build machine with MSVC, Windows SDK 10.0.26100.0 and the pinned Microsoft WDK x64 NuGet package. Use `-Restore` to fetch the pinned archive from NuGet after reviewing the [WDK terms](https://www.nuget.org/packages/Microsoft.Windows.WDK.x64). The script verifies the package digest and NuGet signatures before extraction. Headers, objects and the unsigned development image remain under the ignored build tree. The adapter uses ExAllocatePool2, so this build targets Windows 10 version 2004 or later. Toolchain licensing is separate from the MIT source license. [WaveRT stream contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/wavert-miniport-driver).
+
+The [host test](../driver/test_transport.cpp) uses synthetic patterns only. It checks byte identity across unequal rings, cursor wrap, repeated and backward timestamps, fractional clock increments, silence, idle periods, scheduling gaps, guard bytes and independent instances. The local x64 build passed the host checks. PE inspection found a native AMD64 subsystem, NX, dynamic base, integrity checking and PortCls imports. The image is unsigned. No driver was loaded or installed.
+
+The first build does not include an INF, publication manager or signed catalog. Open checks include DMA buffer lifecycle, stable provisioned identity, property support, notification timing, format negotiation, Windows endpoint enumeration, independent-application audio, resource attribution, security and installation tests. Record endpoint and driver overhead relative to the same user-mode graph on an authorized isolated rig. [Remaining gates](signing.md).
+
 ## Decision D0
 
 The full RustMixer product requires our own driver. The zero-cost signing question gates only delivery of our package and dependent checks. See [zero-cost options](signing.md).

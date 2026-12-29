@@ -83,19 +83,16 @@ jobs:
         id: availability
         shell: pwsh
         run: |
-          $driver = Test-Path driver/RustMixer.sln
+          $driver = Test-Path driver/RustMixer.inf
           $setup = Test-Path installer/RustMixer.wixproj
-          if (!$driver) { Write-Host '::notice::Own driver project pending. See 02.01 and 02.02.' }
+          if (!$driver) { Write-Host '::notice::The driver INF and authorized package are pending. See 02.01 and 02.02.' }
           if (!$setup) { Write-Host '::notice::Installer project pending. See 08.02.' }
           "driver=$driver" >> $env:GITHUB_OUTPUT
           "setup=$setup" >> $env:GITHUB_OUTPUT
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and (!$driver -or !$setup)) { throw 'No production package available' }
-      - name: Compile driver without credentials
-        if: steps.availability.outputs.driver == 'True'
-        run: |
-          $vs = & "${env:ProgramFiles(x86)}/Microsoft Visual Studio/Installer/vswhere.exe" -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\**\Bin\MSBuild.exe' | Select-Object -First 1
-          if (!$vs){throw 'MSBuild missing'}
-          & $vs driver/RustMixer.sln /restore /m /p:Configuration=Release /p:Platform=x64 /p:SignMode=Off
+      - name: Build the unsigned WaveRT driver and test the transport
+        shell: pwsh
+        run: ./driver/build.ps1 -Restore
       - name: Compile Windows installer without credentials
         if: steps.availability.outputs.setup == 'True'
         run: dotnet build installer/RustMixer.wixproj -c Release -p:RestoreLockedMode=true -p:Platform=x64
