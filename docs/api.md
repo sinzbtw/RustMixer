@@ -42,6 +42,19 @@ Bus zero is Main. At launch each `--aux` adds a muted stereo destination. IDs ar
 - Each extended reply describes one stereo destination. When several exist, `bus=N buses=COUNT` follows the closing gain bracket before the strips. Missing fields mean Main only. The client checks both the index and count and discards stale responses after a switch. The output peak follows that destination. Input peaks and transport counters belong to the group. The accepted and applied sequence numbers span every destination.
 - A single-bus process preserves the existing reply format. The status command still reports Main. A control reply acknowledges a stored value. The applied revision advances at an audio service boundary and its ramp can still be running.
 
+## Input timing
+
+Request 18 uses the original header and three words `18 / port / 0`. Run `rustmixer-engine clock PID PORT` with a zero-based input index. An invalid port or nonzero third word fails. Reads leave mixer revisions and audio state unchanged. A busy writer can cause a `clock busy` reply. Retry on the next poll.
+
+| Fields | Meaning |
+|---|---|
+| input, rate, mix | Port, native Hz and graph Hz. Zero rates mean unavailable |
+| frames, ticks_100ns, ppm | Latest completed interval in source frames, paired counter ticks and signed parts per million relative to nominal. Pending estimates return zero deltas and `ppm=pending` |
+| windows, rejected, resets | Completed estimates, unusable time pairs and clock rebases in this stream group |
+| queued, high, capacity | Residual queue after service, pre-render high water and bounded capacity, all in graph frames |
+
+The control server reads one bounded snapshot per lane. Separate requests sample independent intervals. Compare the [clock evidence](rate-conversion.md#input-clock-observations) with the engine's loss counters.
+
 ## Full IPC design
 
 Use a local named pipe per session with an explicit owner SID DACL and reject remote clients. Verify caller and server identity before exchanging data. Use a little-endian header with version, type, length and request ID. Check the provisional 64 KiB frame cap before allocation. Page larger snapshots with one shared revision. Reject incompatible major versions during the handshake. Bound queue depth and command rate per client. Keep parsing outside RT.

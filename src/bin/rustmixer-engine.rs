@@ -15,7 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         println!("rustmixer-engine --seconds N (--capture ID GAIN | --loopback ID GAIN)... (--analyze | --monitor-to ID)
 rustmixer-engine --seconds N --silence-to ID
-rustmixer-engine status PID | mixer PID | gain PID PORT PERMILLE | stop PID
+rustmixer-engine status PID | mixer PID | clock PID PORT | gain PID PORT PERMILLE | stop PID
 rustmixer-engine mute|solo|invert PID PORT on|off
 rustmixer-engine balance PID PORT -1000..1000
 rustmixer-engine route PID PORT ll|rl|lr|rr on|off
@@ -35,8 +35,8 @@ GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix
         _ => (None, args.as_slice()),
     };
     match args[0].as_str() {
-        "status" | "gain" | "stop" | "mixer" | "mute" | "solo" | "invert" | "balance" | "route"
-        | "tap" => {
+        "status" | "clock" | "gain" | "stop" | "mixer" | "mute" | "solo" | "invert" | "balance"
+        | "route" | "tap" => {
             let switch = |s: &str| -> Result<bool, &'static str> {
                 match s {
                     "on" => Ok(true),
@@ -46,6 +46,7 @@ GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix
             };
             let request = match args {
                 [a, _] if a == "status" => Request::Status,
+                [a, _, port] if a == "clock" => Request::Clock(port.parse()?),
                 [a, _] if a == "stop" => Request::Stop,
                 [a, _, i, g] if a == "gain" => Request::Level(i.parse()?, g.parse()?),
                 [a, _] if a == "mixer" => Request::Mixer,

@@ -12,7 +12,7 @@ Tasks [01.01](issues/01.01.md), [01.02](issues/01.02.md) and [01.03](issues/01.0
 
 ## Nominal rate conversion
 
-When rates differ, the engine converts captured frames before the input queues. It aligns filter delay on all lanes. Set `--analysis-rate HZ` with `--analyze` for a specific analysis rate. Monitoring follows the chosen render device. The [converter measurements](rate-conversion.md) include frame counts, signal response, CPU service times and the limits of fixed-ratio conversion. Independent clock drift still needs adaptive control.
+When rates differ, the engine converts captured frames before the input queues. It aligns filter delay on all lanes. Set `--analysis-rate HZ` with `--analyze` for a specific analysis rate. Monitoring follows the chosen render device. The [converter measurements](rate-conversion.md) include frame counts, signal response, CPU service times and the limits of fixed-ratio conversion. [Per-input clock estimates and queue counters](rate-conversion.md#input-clock-observations) are available through the local CLI. Independent clock drift still needs adaptive control.
 
 ## Reconnection
 

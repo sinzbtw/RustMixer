@@ -165,6 +165,7 @@ pub struct Stats {
 struct Inlet<'a> {
     client: Capture<'a>,
     packets: u64,
+    clock: crate::clock::Tracker,
 }
 
 /// Resolve unique friendly names once. During recovery a name resembling an
@@ -305,6 +306,9 @@ pub fn run_instrumented<T>(
                     stats.gaps += 1;
                     control.gaps.store(stats.gaps, Release);
                     control.peak.store(0, Relaxed);
+                    for clock in &control.clocks {
+                        clock.clear();
+                    }
                     for meter in control.input_peaks.iter().chain(control.bus_peaks.iter()) {
                         meter.store(0, Relaxed);
                     }
@@ -400,7 +404,11 @@ impl Session {
             rates.push(rate);
             capacity.push(size);
             events.push(client.stream.event());
-            sources.push(Inlet { client, packets: 0 });
+            sources.push(Inlet {
+                client,
+                packets: 0,
+                clock: crate::clock::Tracker::default(),
+            });
         }
         let mut mix = if sources.is_empty() {
             None
@@ -413,6 +421,9 @@ impl Session {
         let mut scratch = vec![0.; 2 * largest];
         stats.converter_delay_frames = mix.as_ref().map_or(0, |m| m.conversion_delay);
         let mut levels = vec![0; sources.len() * control.bus_peaks.len()];
+        for ((meter, &hz), &size) in control.clocks.iter().zip(&rates).zip(&capacity) {
+            meter.prepare(hz, stats.rate, size);
+        }
         let mut applied = None;
         let ramp = (stats.rate as usize / 200).max(1);
         for source in sources.iter().rev() {
@@ -455,13 +466,22 @@ impl Session {
                     let mut failed = false;
                     while drained < source.client.stream.frames as usize
                         && source.client.read(|packet| {
-                            if source.packets > 0
+                            let gap = source.packets > 0
                                 && packet.flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32
-                                    != 0
-                            {
+                                    != 0;
+                            if gap {
                                 stats.gaps += 1;
                                 mixer.discontinuity(i);
                             }
+                            let bad_time =
+                                packet.flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
+                            source.clock.observe(
+                                packet.position,
+                                packet.timestamp,
+                                packet.frames,
+                                bad_time,
+                                gap,
+                            );
                             source.packets += 1;
                             stats.capture_packets += 1;
                             stats.captured_frames += u64::from(packet.frames);
@@ -474,6 +494,7 @@ impl Session {
                     if failed {
                         return Err(Error::from_hresult(E_UNEXPECTED));
                     }
+                    source.clock.before_render(mixer.queued(i));
                 }
                 // An analysis bus has no render deadline. Never consume a lane just
                 // because the other endpoint delivered its corresponding packet first.
@@ -511,6 +532,9 @@ impl Session {
                     }
                     stats.produced_frames += n as u64;
                     frames -= n;
+                }
+                for (i, (source, meter)) in sources.iter().zip(&control.clocks).enumerate() {
+                    meter.publish(&source.clock, mixer.queued(i));
                 }
                 stats.missed = missed_before + mixer.stats.missed;
                 stats.dropped = dropped_before + mixer.stats.discarded;

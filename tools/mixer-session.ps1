@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string[]]$Loopback,
-    [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run
+    [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run,
+    [ValidateRange(8000,192000)][int]$AnalysisRate = 48000
 )
 $ErrorActionPreference = 'Stop'
 if ($Loopback.Count -ne 2 -or $Loopback[0] -eq $Loopback[1] -or
@@ -16,6 +17,7 @@ $folder="$root/measurements/$Run"
 if (Test-Path -LiteralPath $folder){throw 'Use a fresh case name'}
 [void][IO.Directory]::CreateDirectory($folder)
 $arguments=@('--seconds',45,'--analyze','--aux','--aux')
+$arguments+=@('--analysis-rate',$AnalysisRate)
 foreach($endpoint in $Loopback){$arguments+=@('--loopback',('"'+$endpoint+'"'),'500')}
 $server=Start-Process $engine -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput "$folder/engine.txt"
 function Read-Mixer([int]$Bus=0) {
@@ -89,6 +91,14 @@ try {
     if(!$auxReceived.Count -or $other.StripA -ne 1524 -or $other.StripB -ne 1524 -or
         $aux.StripA -ne (2147483648L + 2048 + 325) -or $aux.StripB -ne 1524 -or $aux.Applied -ne 19){
         throw 'Bus state or acknowledgement mismatch'
+    }
+    foreach($portIndex in @(0,1)) {
+        $timing=& $engine clock $server.Id $portIndex
+        if($LASTEXITCODE -or $timing -notmatch "^input=$portIndex rate=\d+ mix=$AnalysisRate .*queued=(\d+) high=(\d+) capacity=(\d+)$" -or
+            [long]$Matches[1] -gt [long]$Matches[2] -or [long]$Matches[2] -gt [long]$Matches[3] -or [long]$Matches[2] -eq 0) {
+            throw 'Invalid input timing or queue watermark'
+        }
+        $timing
     }
     $end=Read-Mixer
     if (!$received.Count -or $end.Frames -le $during.Frames -or $during.Frames -le $start.Frames -or

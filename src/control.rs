@@ -31,6 +31,7 @@ pub struct Control {
     levels: Box<[AtomicU32]>,
     pub(crate) bus_peaks: Box<[AtomicU32]>,
     pub(crate) input_peaks: Box<[AtomicU32]>,
+    pub(crate) clocks: Box<[crate::clock::Meter]>,
 }
 
 impl Control {
@@ -70,6 +71,10 @@ impl Control {
             levels: levels.into_boxed_slice(),
             bus_peaks: (0..buses).map(|_| AtomicU32::new(0)).collect(),
             input_peaks: gains.iter().map(|_| AtomicU32::new(0)).collect(),
+            clocks: gains
+                .iter()
+                .map(|_| crate::clock::Meter::default())
+                .collect(),
         })
     }
 
@@ -279,6 +284,7 @@ pub enum Request {
     Mixer,
     Edit(u32, Edit),
     View(u32),
+    Clock(u32),
     Send(u32, u32, Edit),
     Stop,
 }
@@ -291,6 +297,7 @@ impl Request {
             Self::Stop => (2, 0, 0),
             Self::Mixer => (3, 0, 0),
             Self::View(bus) => (17, bus, 0),
+            Self::Clock(port) => (18, port, 0),
             Self::Send(bus, port, edit) => {
                 let (op, n) = edit.words();
                 if port <= u16::MAX as u32 && (4..=16).contains(&op) {
@@ -332,6 +339,7 @@ impl Request {
             (2, 0, 0) => Some(Self::Stop),
             (3, 0, 0) => Some(Self::Mixer),
             (17, bus, 0) => Some(Self::View(bus)),
+            (18, port, 0) => Some(Self::Clock(port)),
             (kind @ 0x104..=0x110, bus, packed) => Edit::decode(kind - 0x100, packed & 0xffff)
                 .map(|edit| Self::Send(bus, packed >> 16, edit)),
             (kind, i, n) => Edit::decode(kind, n).map(|edit| Self::Edit(i, edit)),
@@ -508,6 +516,10 @@ impl Server {
             Some(Request::Status) => control.report(),
             Some(Request::Mixer) => control.snapshot(true),
             Some(Request::View(bus)) => control.bus_snapshot(bus, true),
+            Some(Request::Clock(port)) => control
+                .clocks
+                .get(port as usize)
+                .map_or_else(|| "invalid request".to_owned(), |meter| meter.report(port)),
             Some(Request::Send(bus, i, edit)) if control.edit_bus(bus, i, edit) => {
                 control.bus_snapshot(bus, true)
             }
@@ -622,6 +634,20 @@ pub fn send(pid: u32, request: Request) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn clock_query_is_read_only_and_rejects_payloads() {
+        let op = Request::Clock(1);
+        let mut bytes = op.encode();
+        assert_eq!(Request::decode(&bytes), Some(op));
+        bytes[12] = 1;
+        assert_eq!(Request::decode(&bytes), None);
+        let engine = Control::with_buses(&[500, 750], 3).unwrap();
+        let before = engine.report();
+        assert_eq!(engine.clocks.len(), 2);
+        assert!(engine.clocks[0].report(0).contains("ppm=pending"));
+        assert_eq!(before, engine.report());
+    }
+
     #[test]
     fn auxiliary_edits_and_reads_are_scoped_and_share_one_revision() {
         assert!(Control::with_buses(&[1000], 0).is_err());
