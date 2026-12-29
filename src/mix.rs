@@ -78,6 +78,7 @@ impl Master {
 }
 
 pub struct Mixer {
+    pub(crate) routing: crate::patch::Program,
     masters: Vec<Master>,
     ports: Vec<Port>,
     // Bus-major sends share one captured quantum and one compiled summing kernel.
@@ -146,6 +147,7 @@ impl Mixer {
         Ok(Self {
             ports,
             sends: ramps,
+            routing: crate::patch::Program::default(),
             masters: vec![
                 Master {
                     current: 1.,
@@ -387,7 +389,10 @@ impl Mixer {
                     *sample = [l, r];
                 }
             }
-            for (bus, sends) in self.sends.chunks_exact_mut(self.ports.len()).enumerate() {
+            let width = self.ports.len();
+            for index in 0..self.peaks.len() {
+                let bus = self.routing.order.get(index).copied().unwrap_or(index);
+                let sends = &mut self.sends[bus * width..(bus + 1) * width];
                 let mut active = false;
                 for ((port, send), lanes) in self
                     .ports
@@ -423,7 +428,11 @@ impl Mixer {
                     Some(index) => (bus == index).then_some(0),
                 };
                 let master = &mut self.masters[bus];
-                if !active {
+                let linked = self.routing.incoming(bus);
+                if !active && !linked {
+                    if let Some(cache) = self.routing.output(bus) {
+                        cache[..frames].fill([0.; STEREO]);
+                    }
                     // A muted send row can be re-enabled mid-fade.
                     for _ in 0..frames.min(master.remaining) {
                         master.advance();
@@ -438,8 +447,19 @@ impl Mixer {
                 let mixed = self.plan.process(&self.block)?;
                 for (i, frame) in chunk.chunks_exact_mut(stride).enumerate() {
                     let gain = master.advance();
-                    for ch in 0..STEREO {
-                        let sample = clean(mixed[ch * BLOCK + i] * gain, &mut self.stats.invalid);
+                    let upstream = if linked {
+                        self.routing.sum(bus, i)
+                    } else {
+                        [0.; STEREO]
+                    };
+                    for (ch, contribution) in upstream.into_iter().enumerate() {
+                        let sample = clean(
+                            (mixed[ch * BLOCK + i] + contribution) * gain,
+                            &mut self.stats.invalid,
+                        );
+                        if let Some(cache) = self.routing.output(bus) {
+                            cache[i][ch] = sample;
+                        }
                         self.peaks[bus] = self.peaks[bus].max(sample.abs());
                         self.stats.clipped += u64::from(sample.abs() > 1.);
                         if let Some(offset) = offset {
@@ -450,6 +470,7 @@ impl Mixer {
                 // Inactive lanes must start silent when the next bus reuses the plan.
                 self.block.fill(0.);
             }
+            self.routing.advance(frames);
         }
         self.stats.peak = self.peaks[0];
         Ok(())

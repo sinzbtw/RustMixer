@@ -66,6 +66,8 @@ To build a second mix, add `--aux` to the analysis command. Repeat it for more s
 
 Use **Bus gain** and **Mute** below the meter to control the selected output in either view. Muting a bus keeps its saved level and individual sends. [Output controls and CLI](docs/engine.md#bus-output-controls).
 
+To feed one bus into another, select the destination above the meter. Choose a source under **Bus send** and click **Connect**. The send follows source gain and mute. Use **Disconnect** to fade it out. The engine rejects loops. [Bus routing and CLI](docs/engine.md#live-stereo-bus-sends).
+
 ## Use the Slint monitor
 
 The input and output panels show Core Audio peak meters. The sliders set local alert thresholds. **Inspect** opens a summary window, **Theme** switches appearance, and **Tray** hides the windows. Click the tray icon to restore the monitor. The monitor refreshes the list when Windows reports a device change. Local thresholds follow the endpoint ID while the monitor is running. Run `./target/release/devices.exe --watch=30` for a 30-second notification log without device names or IDs.

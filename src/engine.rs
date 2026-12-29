@@ -456,6 +456,12 @@ impl Session {
         let mut scratch = vec![0.; 2 * largest];
         stats.converter_delay_frames = mix.as_ref().map_or(0, |m| m.conversion_delay);
         let mut levels = vec![0; control.level_count()];
+        if let Some(mixer) = &mut mix {
+            control
+                .patch
+                .restore(control.bus_peaks.len(), &mut mixer.routing)
+                .map_err(|_| invalid("Invalid saved bus graph"))?;
+        }
         for ((meter, &hz), &size) in control.clocks.iter().zip(&rates).zip(&capacity) {
             meter.prepare(hz, stats.rate, size);
         }
@@ -492,7 +498,10 @@ impl Session {
                         return Err(Error::from_hresult(E_UNEXPECTED));
                     }
                     applied = Some(version);
+                    control.patch.apply(&mut mixer.routing, version, ramp);
                     control.applied.store(version as u32, Release);
+                } else if let Some(current) = applied {
+                    control.patch.apply(&mut mixer.routing, current, ramp);
                 }
                 for (i, source) in sources.iter_mut().enumerate() {
                     let channels = source.client.stream.channels;

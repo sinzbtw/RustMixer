@@ -144,35 +144,94 @@ fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
 #[test]
 #[ignore = "Requires explicitly selected local loopback endpoints"]
 fn local_wasapi_service_memory() {
-    check_service_memory(1, None, false);
+    check_service_memory(1, None, false, 0);
 }
 
 #[test]
 #[ignore = "Two selected WASAPI loopbacks with two muted auxiliary sends per input"]
 fn local_aux_service_memory() {
-    check_service_memory(3, None, false);
+    check_service_memory(3, None, false, 0);
 }
 
 #[test]
 #[ignore = "Two explicitly selected 48 kHz loopbacks analyzed at 44.1 kHz"]
 fn local_converted_service_memory() {
-    check_service_memory(3, Some(44100), false);
+    check_service_memory(3, Some(44100), false, 0);
 }
 
 #[test]
 #[ignore = "Two explicitly selected 48 kHz loopbacks with input 0 as reference"]
 fn local_follow_service_memory() {
-    check_service_memory(3, Some(44100), true);
+    check_service_memory(3, Some(44100), true, 0);
 }
 
-fn check_service_memory(buses: usize, analysis: Option<u32>, sync_clocks: bool) {
+#[test]
+#[ignore = "Two explicit 48 kHz loopbacks and exclusive access to this test PID's IPC server"]
+fn local_live_bus_patches() {
+    check_service_memory(3, None, false, 1000);
+}
+
+fn toggle_bus_sends(control: &rustmixer_lab::control::Control, edits: u32) {
+    use rustmixer_lab::control::{Request, Snapshot, send};
+    use std::{
+        process,
+        sync::atomic::Ordering::{Acquire, Release},
+        thread::sleep,
+        time::{Duration, Instant},
+    };
+    let deadline = Instant::now() + Duration::from_secs(85);
+    let wait = || {
+        assert!(
+            !control.stop.load(Acquire) && Instant::now() < deadline,
+            "Service stopped or timed out before the requested revision"
+        );
+        sleep(Duration::from_millis(2));
+    };
+    while control.frames.load(Acquire) == 0 {
+        wait();
+    }
+    let initial = control.frames.load(Acquire);
+    let mut busy = 0;
+    for i in 1..=edits {
+        let enabled = i % 2 == 1;
+        let reply = loop {
+            match send(process::id(), Request::Feed(2, 0, Some(enabled))) {
+                Ok(raw) => break Snapshot::parse(&raw).unwrap(),
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    busy += 1;
+                    wait();
+                }
+                Err(err) => panic!("Routing IPC failed on edit {i}: {err}"),
+            }
+        };
+        assert_eq!(
+            (reply.bus, reply.feed, reply.revision),
+            (2, Some((0, enabled)), i)
+        );
+        while control.applied.load(Acquire) != i {
+            wait();
+        }
+    }
+    // Applied means first block. Observe more than one ramp of subsequent audio.
+    let end = control.frames.load(Acquire);
+    while control.frames.load(Acquire) < end + 480 {
+        wait();
+    }
+    println!(
+        "edits={edits} retries_during_fade={busy} graph_frames={}",
+        control.frames.load(Acquire) - initial
+    );
+    control.stop.store(true, Release);
+}
+
+fn check_service_memory(buses: usize, analysis: Option<u32>, sync_clocks: bool, edits: u32) {
     use rustmixer_lab::{
         control::Control,
         engine::{self, Config},
     };
     let mut args = vec![
         "--seconds".to_string(),
-        "30".to_string(),
+        if edits > 0 { "90" } else { "30" }.to_string(),
         "--analyze".to_string(),
     ];
     if let Some(hz) = analysis {
@@ -198,11 +257,29 @@ fn check_service_memory(buses: usize, analysis: Option<u32>, sync_clocks: bool) 
         }
     }
     let operations = Cell::new(None);
-    let stats = engine::run_instrumented(&config, &control, || {
-        OPERATIONS.with(|slot| slot.set(Some(0)));
-        Ok(Block(&operations))
-    })
-    .unwrap();
+    let run = || {
+        engine::run_instrumented(&config, &control, || {
+            OPERATIONS.with(|slot| slot.set(Some(0)));
+            Ok(Block(&operations))
+        })
+        .unwrap()
+    };
+    let stats = if edits == 0 {
+        run()
+    } else {
+        let pipe = rustmixer_lab::control::Server::bind().unwrap();
+        std::thread::scope(|scope| {
+            let server = scope.spawn(|| pipe.serve(&control));
+            let client = scope.spawn(|| toggle_bus_sends(&control, edits));
+            let result = run();
+            control
+                .stop
+                .store(true, std::sync::atomic::Ordering::Release);
+            client.join().unwrap();
+            server.join().unwrap().unwrap();
+            result
+        })
+    };
     let operations = operations.get();
     println!("heap_operations={operations:?} {stats:?}");
     assert_eq!(operations, Some(0));

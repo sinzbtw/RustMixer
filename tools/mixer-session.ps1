@@ -91,18 +91,36 @@ try {
         if($LASTEXITCODE -or (Read-Mixer 2).Master -ne 1644){throw 'Muted bus lost its stored gain'}
         $null=& $engine bus-mute $server.Id 2 off
         if($LASTEXITCODE){throw 'Bus unmute failed'}
+        $link=& $engine bus-send $server.Id 0 2 on
+        if($LASTEXITCODE -or $link -notmatch '^feed=0:1 .*revision=23 .*bus=2 buses=3 '){throw 'Bus connection failed'}
+        $deadline=[Diagnostics.Stopwatch]::StartNew()
+        while((Read-Mixer 2).Applied -ne 23){
+            if($deadline.ElapsedMilliseconds -gt 900){throw 'Bus revision missed its deadline'}
+            Start-Sleep -Milliseconds 20
+        }
+        Start-Sleep -Milliseconds 75
+        $cycle=& $engine bus-send $server.Id 2 0 on 2>&1 | Out-String
+        if(!$LASTEXITCODE -or $cycle -notlike '*This bus send would create a routing cycle*' -or (Read-Mixer 0).Revision -ne 23){throw 'Feedback protection failed'}
+        $link=& $engine bus-send $server.Id 0 2 show
+        if($LASTEXITCODE -or $link -notmatch '^feed=0:1 .*revision=23 applied=23 '){throw 'Accepted connection lost'}
+        Start-Sleep -Milliseconds 450
+        $link=& $engine bus-send $server.Id 0 2 off
+        if($LASTEXITCODE -or $link -notmatch '^feed=0:0 .*revision=24 '){throw 'Bus disconnect failed'}
         if(!$secondClient.WaitForExit(8500) -or $secondClient.ExitCode){throw 'Aux client failed'}
         if(!$client.WaitForExit(8500) -or $client.ExitCode){throw 'Slint client failed'}
     }finally{
         if($secondClient -and !$secondClient.HasExited){$secondClient.Kill()}
         if(!$client.HasExited){$client.Kill()}
     }
-    $received=@(Get-Content $trace | Where-Object {$_ -match '^engine_frames=\d+ applied=22 master=1000 ipc_us=\d+$'})
-    $auxReceived=@(Get-Content $auxLog | Where-Object {$_ -match '^bus=2 engine_frames=\d+ applied=22 master=620 ipc_us=\d+$'})
+    $received=@(Get-Content $trace | Where-Object {$_ -match '^engine_frames=\d+ applied=24 master=1000 ipc_us=\d+$'})
+    $auxReceived=@(Get-Content $auxLog | Where-Object {$_ -match '^bus=2 engine_frames=\d+ applied=24 master=620 ipc_us=\d+$'})
+    $seenLink=@(Get-Content $auxLog | Where-Object {$_ -match '^link=0>2 on=1 applied=23$'})
+    $seenRemoval=@(Get-Content $auxLog | Where-Object {$_ -match '^link=0>2 on=0 applied=24$'})
+    if(!$seenLink.Count -or !$seenRemoval.Count){throw 'Slint did not see both bus connection states'}
     $other=Read-Mixer 1
     $aux=Read-Mixer 2
     if($other.Master -ne 1000 -or $aux.Master -ne 620 -or !$auxReceived.Count -or $other.StripA -ne 1524 -or $other.StripB -ne 1524 -or
-        $aux.StripA -ne (2147483648L + 2048 + 325) -or $aux.StripB -ne 1524 -or $aux.Applied -ne 22){
+        $aux.StripA -ne (2147483648L + 2048 + 325) -or $aux.StripB -ne 1524 -or $aux.Applied -ne 24){
         throw 'Bus state or acknowledgement mismatch'
     }
     foreach($portIndex in @(0,1)) {
@@ -115,10 +133,10 @@ try {
     }
     $end=Read-Mixer
     if ($end.Master -ne 1000 -or !$received.Count -or $end.Frames -le $during.Frames -or $during.Frames -le $start.Frames -or
-        $end.Applied -ne 22 -or $end.Revision -ne 22 -or $end.StripA -ne 750 -or $end.StripB -ne 500) {
+        $end.Applied -ne 24 -or $end.Revision -ne 24 -or $end.StripA -ne 750 -or $end.StripB -ne 500) {
         throw 'Missing confirmed state after client exit'
     }
-    "frames=$($end.Frames) revision=$($end.Applied) main_samples=$($received.Count) aux_samples=$($auxReceived.Count) gains=$($end.First),$($end.Second)"
+    "linked=$($seenLink.Count) unlinked=$($seenRemoval.Count) frames=$($end.Frames) revision=$($end.Applied) main_samples=$($received.Count) aux_samples=$($auxReceived.Count) gains=$($end.First),$($end.Second)"
 } finally {
     if(!$server.HasExited){$null=& $engine stop $server.Id}
     if(!$server.WaitForExit(4000)){throw 'Test engine did not exit'}

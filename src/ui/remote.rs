@@ -85,6 +85,12 @@ slint::slint! {
         in property <int> bus;
         in property <int> buses: 1;
         callback select-bus(int);
+        in property <int> sender-id: -1;
+        in property <bool> send-active;
+        in property <bool> send-ready;
+        in property <string> send-error;
+        callback move-source(int);
+        callback change-send();
         in property <int> master-gain: 1000;
         in property <bool> master-muted;
         callback master-edit(int,int);
@@ -153,6 +159,30 @@ slint::slint! {
                 Text { text: root.matrix ? @tr("Routing matrix") : @tr("Input strips"); color: #e4edf6; font-weight: 700; font-size: 17px; vertical-alignment: center; }
                 Switch {width: 94px; label: @tr("Mixer"); active: !root.matrix; enabled: true; switch-now => {root.matrix = false;} }
                 Switch {width: 94px; label: @tr("Matrix"); active: root.matrix; enabled: true; switch-now => {root.matrix = true;} }
+            }
+            if root.buses > 1: HorizontalLayout {
+                height: 34px; spacing: 7px;
+                Text { text: @tr("Bus send"); color: #b6c9df; vertical-alignment: center; }
+                Button { text: "‹"; accessible-label: @tr("Previous source bus");
+                    enabled: root.connected && root.sender-id > (root.bus == 0 ? 1 : 0);
+                    clicked => {root.move-source(-1);}
+                }
+                Text {
+                    text: root.sender-id < 0 ? @tr("Reading…") : root.sender-id == 0 ? @tr("Main") : @tr("Aux {}", root.sender-id);
+                    color: #dce8f7; vertical-alignment: center; horizontal-alignment: center;
+                }
+                Button { text: "›"; accessible-label: @tr("Next source bus");
+                    enabled: root.connected && root.sender-id >= 0 && root.sender-id + 1 < root.buses && (root.sender-id + 1 != root.bus || root.bus + 1 < root.buses);
+                    clicked => {root.move-source(1);}
+                }
+                Text { text: root.bus == 0 ? @tr("→ Main") : @tr("→ Aux {}", root.bus); color: #b6c9df; vertical-alignment: center; }
+                Button { enabled: root.connected && root.send-ready;
+                    text: !root.send-ready ? @tr("Pending…") : root.send-active ? @tr("Disconnect") : @tr("Connect");
+                    clicked => {root.change-send();}
+                }
+            }
+            if root.send-error != "": Text {
+                text: root.send-error; color: #ffa971; height: 22px; wrap: word-wrap;
             }
             if root.channels.length == 0: Text {
                 text: root.connected ? @tr("No capture ports") : @tr("Waiting for engine");
@@ -265,7 +295,8 @@ slint::slint! {
 }
 
 enum Signal {
-    Poll(u32),
+    Poll(u32, i32),
+    Feed(u32, u32, bool),
     Set(u32, u32, Edit),
     Master(u32, Edit),
 }
@@ -292,24 +323,37 @@ pub fn open(
         .spawn(move || {
             for action in rx {
                 let started = std::time::Instant::now();
-                let polling = matches!(action, Signal::Poll(_));
+                let polling = matches!(action, Signal::Poll(..));
                 let (bus, request) = match action {
                     Signal::Set(0, i, edit) => (0, Request::Edit(i, edit)),
-                    Signal::Poll(0) => (0, Request::Mixer),
+                    Signal::Poll(bus, src) if src >= 0 && src as u32 != bus => {
+                        (bus, Request::Feed(bus, src as u32, None))
+                    }
+                    Signal::Feed(bus, src, on) => (bus, Request::Feed(bus, src, Some(on))),
+                    Signal::Poll(0, _) => (0, Request::Mixer),
                     Signal::Set(bus, i, edit) => (bus, Request::Send(bus, i, edit)),
                     Signal::Master(bus, edit) => (bus, Request::Master(bus, edit)),
-                    Signal::Poll(bus) => (bus, Request::View(bus)),
+                    Signal::Poll(bus, _) => (bus, Request::View(bus)),
+                };
+                let feed_source = match request {
+                    Request::Feed(_, src, _) => Some(src),
+                    _ => None,
                 };
                 let reply = send(pid, request)
                     .and_then(|s| Snapshot::parse(&s))
                     .and_then(|snapshot| {
-                        if snapshot.bus != bus || snapshot.strips.len() != snapshot.gains.len() {
+                        if snapshot.feed.map(|(src, _)| src) != feed_source
+                            || snapshot.bus != bus
+                            || snapshot.strips.len() != snapshot.gains.len()
+                        {
                             return Err(std::io::ErrorKind::InvalidData.into());
                         }
                         Ok(snapshot)
                     });
                 // The single-slot reply channel also bounds pending wakeups.
-                if events.send((reply, polling, started, bus)).is_err()
+                if events
+                    .send((reply, polling, started, bus, feed_source))
+                    .is_err()
                     || wake
                         .upgrade_in_event_loop(|ui| ui.invoke_reply_ready())
                         .is_err()
@@ -358,12 +402,56 @@ pub fn open(
     let switcher = tx.clone();
     let switch_view = ui.as_weak();
     let target = selected.clone();
+    let nav = ui.as_weak();
+    ui.on_move_source(move |step| {
+        let view = nav.unwrap();
+        if !view.get_connected() || !matches!(step, -1 | 1) {
+            return;
+        }
+        let mut index = view.get_sender_id() + step;
+        if index == view.get_bus() {
+            index += step;
+        }
+        if (0..view.get_buses()).contains(&index) {
+            view.set_sender_id(index);
+            view.set_send_ready(false);
+            view.set_send_error("".into());
+        }
+    });
+    let wire = tx.clone();
+    let patch_view = ui.as_weak();
+    ui.on_change_send(move || {
+        let view = patch_view.unwrap();
+        if !view.get_connected() || !view.get_send_ready() {
+            return;
+        }
+        let dest = view.get_bus();
+        let src = view.get_sender_id();
+        if !(0..view.get_buses()).contains(&src) || src == dest {
+            return;
+        }
+        if wire
+            .try_send(Signal::Feed(
+                dest as u32,
+                src as u32,
+                !view.get_send_active(),
+            ))
+            .is_ok()
+        {
+            view.set_send_ready(false);
+            view.set_send_error("".into());
+        } else {
+            view.set_send_error("Queue full. Retry the bus send.".into());
+        }
+    });
     ui.on_select_bus(move |index| {
         let view = switch_view.unwrap();
         if !view.get_connected() || index < 0 || index >= view.get_buses() {
             return;
         }
-        if switcher.try_send(Signal::Poll(index as u32)).is_ok() {
+        if switcher.try_send(Signal::Poll(index as u32, -1)).is_ok() {
+            view.set_send_ready(false);
+            view.set_send_error("".into());
             target.set(index as u32);
             view.set_connected(false);
             view.set_state("Switching bus".into());
@@ -375,8 +463,16 @@ pub fn open(
     let pending = waiting.clone();
     let poller = tx.clone();
     let retry = selected.clone();
+    let refresh_view = ui.as_weak();
     ui.on_refresh(move || {
-        if !pending.get() && poller.try_send(Signal::Poll(retry.get())).is_ok() {
+        if !pending.get()
+            && poller
+                .try_send(Signal::Poll(
+                    retry.get(),
+                    refresh_view.unwrap().get_sender_id(),
+                ))
+                .is_ok()
+        {
             pending.set(true);
         }
         online.set(true);
@@ -394,7 +490,7 @@ pub fn open(
         let Some(view) = weak.upgrade() else {
             return;
         };
-        if let Ok((reply, polling, started, bus)) = responses.try_recv() {
+        if let Ok((reply, polling, started, bus, feed_source)) = responses.try_recv() {
             if polling {
                 waiting.set(false);
             }
@@ -409,6 +505,33 @@ pub fn open(
                         view.set_bus(snapshot.bus as i32);
                         view.set_buses(snapshot.buses as i32);
                         last = None;
+                    }
+                    if view.get_sender_id() < 0
+                        || view.get_sender_id() == snapshot.bus as i32
+                        || view.get_sender_id() >= snapshot.buses as i32
+                    {
+                        view.set_sender_id(if snapshot.buses <= 1 {
+                            -1
+                        } else if snapshot.bus == 0 {
+                            1
+                        } else {
+                            0
+                        });
+                        view.set_send_ready(false);
+                    }
+                    if let Some((src, on)) = snapshot
+                        .feed
+                        .filter(|(src, _)| *src as i32 == view.get_sender_id())
+                    {
+                        view.set_send_active(on);
+                        view.set_send_ready(true);
+                        if trace {
+                            println!(
+                                "link={src}>{bus} on={} applied={}",
+                                u8::from(on),
+                                snapshot.applied
+                            );
+                        }
                     }
                     if !connected.replace(true) || !view.get_connected() {
                         view.set_connected(true);
@@ -505,6 +628,16 @@ pub fn open(
                         last = Some(stats);
                     }
                 }
+                Err(err)
+                    if feed_source.is_some()
+                        && !polling
+                        && matches!(
+                            err.kind(),
+                            std::io::ErrorKind::InvalidInput | std::io::ErrorKind::WouldBlock
+                        ) =>
+                {
+                    view.set_send_error(err.to_string().into());
+                }
                 Err(_) => {
                     connected.set(false);
                     view.set_connected(false);
@@ -524,7 +657,9 @@ pub fn open(
             && !view.window().is_minimized()
             && view.window().is_visible()
             && !outstanding.get()
-            && tx.try_send(Signal::Poll(selected.get())).is_ok()
+            && tx
+                .try_send(Signal::Poll(selected.get(), view.get_sender_id()))
+                .is_ok()
         {
             outstanding.set(true);
             first.set(false);

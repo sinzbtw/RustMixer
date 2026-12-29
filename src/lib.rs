@@ -7,6 +7,7 @@ pub mod engine;
 pub mod graph;
 pub mod lab;
 pub mod mix;
+mod patch;
 mod resample;
 pub mod strip;
 pub mod wasapi;

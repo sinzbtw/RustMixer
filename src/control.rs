@@ -28,6 +28,7 @@ pub struct Control {
     pub applied: AtomicU32,
     // Even generations identify complete updates. Only the IPC server writes.
     sequence: AtomicU64,
+    pub(crate) patch: crate::patch::Patchbay,
     levels: Box<[AtomicU32]>,
     pub(crate) bus_peaks: Box<[AtomicU32]>,
     pub(crate) input_peaks: Box<[AtomicU32]>,
@@ -71,6 +72,7 @@ impl Control {
             gaps: 0.into(),
             applied: 0.into(),
             sequence: 0.into(),
+            patch: Default::default(),
             levels: levels.into_boxed_slice(),
             bus_peaks: (0..buses).map(|_| AtomicU32::new(0)).collect(),
             input_peaks: gains.iter().map(|_| AtomicU32::new(0)).collect(),
@@ -161,6 +163,26 @@ impl Control {
         self.bus_snapshot(0, extended)
     }
 
+    // Inspect a single crosspoint so the fixed wire bound never limits the bus count.
+    fn feed(&self, dest: u32, source: u32, desired: Option<bool>) -> String {
+        use crate::patch::Rejected;
+        let count = self.bus_peaks.len();
+        let (src, dst) = (source as usize, dest as usize);
+        if src >= count || dst >= count || self.input_peaks.is_empty() {
+            return "invalid request".into();
+        }
+        if let Some(on) = desired {
+            match self.patch.edit(count, src, dst, on, &self.sequence) {
+                Ok(()) => {}
+                Err(Rejected::Unknown) => return "invalid request".into(),
+                Err(Rejected::Feedback) => return "routing cycle".into(),
+                Err(Rejected::Busy) => return "routing transition".into(),
+            }
+        }
+        let flag = u8::from(self.patch.connected(src, dst));
+        format!("feed={source}:{flag} {}", self.bus_snapshot(dest, true))
+    }
+
     fn bus_snapshot(&self, bus: u32, extended: bool) -> String {
         let Some(row) = self.bus(bus) else {
             return "invalid request".to_owned();
@@ -233,6 +255,7 @@ pub struct Snapshot {
     pub bus: u32,
     pub buses: u32,
     pub master: Strip,
+    pub feed: Option<(u32, bool)>,
     pub strips: Vec<Strip>,
     pub inputs: Vec<f32>,
 }
@@ -243,6 +266,19 @@ impl Snapshot {
         if wire.len() > LIMIT {
             return Err(fail());
         }
+        let (wire, feed) = if let Some(tail) = wire.strip_prefix("feed=") {
+            let (pair, wire) = tail.split_once(' ').ok_or_else(fail)?;
+            let (src, state) = pair.split_once(':').ok_or_else(fail)?;
+            let src = src.parse::<u32>().map_err(|_| fail())?;
+            let on = match state {
+                "0" => false,
+                "1" => true,
+                _ => return Err(fail()),
+            };
+            (wire, Some((src, on)))
+        } else {
+            (wire, None)
+        };
         let (wire, details) = match wire.split_once(" strips=[") {
             Some((base, tail)) => (base, Some(tail.strip_suffix(']').ok_or_else(fail)?)),
             None => (wire, None),
@@ -266,6 +302,9 @@ impl Snapshot {
         } else {
             (wire, 0, 1)
         };
+        if feed.is_some_and(|(src, on)| src >= buses || (src == bus && on) || details.is_none()) {
+            return Err(fail());
+        }
         let (fields, levels) = wire.split_once(" gains_permille=[").ok_or_else(fail)?;
         let fields: Vec<_> = fields.split_ascii_whitespace().collect();
         if fields.len() != 6 {
@@ -316,6 +355,7 @@ impl Snapshot {
             gains,
             bus,
             buses,
+            feed,
             master,
             strips,
             inputs,
@@ -331,6 +371,8 @@ pub enum Request {
     Edit(u32, Edit),
     View(u32),
     Clock(u32),
+    /// Destination, source and requested state. None reads a single connection.
+    Feed(u32, u32, Option<bool>),
     Master(u32, Edit),
     Send(u32, u32, Edit),
     Stop,
@@ -345,6 +387,9 @@ impl Request {
             Self::Mixer => (3, 0, 0),
             Self::View(bus) => (17, bus, 0),
             Self::Clock(port) => (18, port, 0),
+            Self::Feed(dst, src, None) => (21, dst, src),
+            Self::Feed(dst, src, Some(true)) => (22, dst, src),
+            Self::Feed(dst, src, Some(false)) => (23, dst, src),
             Self::Master(bus, Edit::Fader(n @ 0..=1000)) => (19, bus, n),
             Self::Master(bus, Edit::Mute(on)) => (20, bus, on.into()),
             Self::Master(..) => (u32::MAX, 0, 0),
@@ -392,6 +437,9 @@ impl Request {
             (18, port, 0) => Some(Self::Clock(port)),
             (19, bus, gain @ 0..=1000) => Some(Self::Master(bus, Edit::Fader(gain))),
             (20, bus, flag @ 0..=1) => Some(Self::Master(bus, Edit::Mute(flag != 0))),
+            (21, dst, src) => Some(Self::Feed(dst, src, None)),
+            (22, dst, src) => Some(Self::Feed(dst, src, Some(true))),
+            (23, dst, src) => Some(Self::Feed(dst, src, Some(false))),
             (kind @ 0x104..=0x110, bus, packed) => Edit::decode(kind - 0x100, packed & 0xffff)
                 .map(|edit| Self::Send(bus, packed >> 16, edit)),
             (kind, i, n) => Edit::decode(kind, n).map(|edit| Self::Edit(i, edit)),
@@ -568,6 +616,7 @@ impl Server {
             Some(Request::Status) => control.report(),
             Some(Request::Mixer) => control.snapshot(true),
             Some(Request::View(bus)) => control.bus_snapshot(bus, true),
+            Some(Request::Feed(dst, src, on)) => control.feed(dst, src, on),
             Some(Request::Clock(port)) => control
                 .input_clock(port)
                 .unwrap_or_else(|| "invalid request".to_owned()),
@@ -678,6 +727,18 @@ pub fn send(pid: u32, request: Request) -> Result<String> {
         ))?;
         let answer =
             std::str::from_utf8(&reply[..size as usize]).map_err(|_| ErrorKind::InvalidData)?;
+        if answer == "routing cycle" {
+            return Err(Error::new(
+                ErrorKind::InvalidInput,
+                "This bus send would create a routing cycle",
+            ));
+        }
+        if answer == "routing transition" {
+            return Err(Error::new(
+                ErrorKind::WouldBlock,
+                "Bus fade in progress. Retry the connection.",
+            ));
+        }
         if answer == "invalid request" {
             return Err(ErrorKind::InvalidInput.into());
         }
@@ -688,6 +749,169 @@ pub fn send(pid: u32, request: Request) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn adopt(c: &Control, m: &mut crate::mix::Mixer, ramp: usize) -> u64 {
+        let mut targets = vec![0; c.level_count()];
+        let revision = c.pending_levels(None, &mut targets).unwrap();
+        m.apply_mix(&targets, 1).unwrap();
+        c.patch.apply(&mut m.routing, revision, ramp);
+        c.applied.store(revision as u32, Release);
+        revision
+    }
+
+    #[test]
+    fn reverse_order_chain_rewires_1000_times_without_replaying_an_input() {
+        let c = Control::with_buses(&[1000], 128).unwrap();
+        let mut m = crate::mix::Mixer::with_buses(&[384], 128).unwrap();
+        assert!(c.edit_bus(0, 0, Edit::Mute(true)));
+        assert!(c.edit_bus(127, 0, Edit::Mute(false)));
+        let attach = |dst, src, on| {
+            Snapshot::parse(&c.feed(dst, src, Some(on)))
+                .unwrap()
+                .revision
+        };
+        let input = [0.25, -0.5];
+        // Keep Main silent while preparing the reverse-index chain from 127 down to 1.
+        for src in (2..=127).rev() {
+            let rev = attach(src - 1, src, true);
+            assert_eq!(adopt(&c, &mut m, 1), rev as u64);
+            m.enqueue(0, Some(&input), 2, 1).unwrap();
+            let mut sample = [0.; 2];
+            m.render_bus(&mut sample, src as usize - 1).unwrap();
+            assert_eq!(sample, input);
+            c.patch.apply(&mut m.routing, rev as u64, 1);
+        }
+        let duration = 240;
+        let mut block = [0.; 480];
+        for frame in block.as_chunks_mut::<2>().0 {
+            *frame = input;
+        }
+        let mut out = [0.; 480];
+        let mut last = [0.; 2];
+        for edit in 0..1000 {
+            let on = edit % 2 == 0;
+            let rev = attach(0, 1, on);
+            assert_eq!(rev, edit + 129);
+            assert_eq!(adopt(&c, &mut m, duration), rev as u64);
+            m.enqueue(0, Some(&block), 2, duration).unwrap();
+            m.render(&mut out).unwrap();
+            for &frame in out.as_chunks::<2>().0 {
+                for (v, old) in frame.into_iter().zip(last) {
+                    assert!((v - old).abs() <= 0.5 / 240. + 1e-6);
+                }
+                last = frame;
+            }
+            assert_eq!(last, if on { input } else { [0.; 2] });
+            assert_eq!(m.ready_frames(), 0);
+            c.patch.apply(&mut m.routing, rev as u64, duration);
+        }
+        assert_eq!(
+            (m.stats.missed, m.stats.discarded, m.stats.clipped),
+            (0, 0, 0)
+        );
+    }
+
+    #[test]
+    fn feed_wire_is_scoped_rejects_bad_graphs_and_preserves_revision() {
+        let c = Control::with_buses(&[1000], 3).unwrap();
+        let mut mixer = crate::mix::Mixer::with_buses(&[8], 3).unwrap();
+        let inspect = |src, dst, on| Snapshot::parse(&c.feed(dst, src, on)).unwrap();
+        for state in [None, Some(true), Some(false)] {
+            let req = Request::Feed(2, 1, state);
+            assert_eq!(Request::decode(&req.encode()), Some(req));
+        }
+        let initial = c.feed(2, 1, None);
+        assert_eq!(inspect(1, 2, None).feed, Some((1, false)));
+        for bad in ["3:0", "1:2", "2:1", "1:0 feed=1:0", "-1:1"] {
+            assert!(Snapshot::parse(&initial.replace("feed=1:0", &format!("feed={bad}"))).is_err());
+        }
+        assert_eq!(c.feed(u32::MAX, 1, Some(true)), "invalid request");
+        assert_eq!(c.feed(0, 0, Some(true)), "routing cycle");
+        assert_eq!(inspect(2, 1, Some(true)).revision, 1);
+        assert_eq!(inspect(2, 1, Some(true)).revision, 1);
+        assert_eq!(c.feed(0, 1, Some(true)), "routing transition");
+        c.patch.apply(&mut mixer.routing, 0, 1);
+        assert!(mixer.routing.order.is_empty());
+        for i in 1..=2 {
+            if i == 2 {
+                assert_eq!(inspect(1, 0, Some(true)).revision, 2);
+            }
+            assert_eq!(adopt(&c, &mut mixer, 1), i);
+            mixer.enqueue(0, None, 2, 1).unwrap();
+            mixer.render(&mut [0.; 2]).unwrap();
+            c.patch.apply(&mut mixer.routing, i, 1);
+        }
+        // Refuse both a direct reversal and a cycle closed through a third bus.
+        assert_eq!(c.feed(2, 1, Some(true)), "routing cycle");
+        assert_eq!(c.feed(2, 0, Some(true)), "routing cycle");
+        assert_eq!(inspect(0, 2, None).revision, 2);
+        assert_eq!(inspect(1, 0, None).feed, Some((1, true)));
+        assert_eq!(inspect(2, 1, None).feed, Some((2, true)));
+        assert_eq!(inspect(2, 1, Some(false)).revision, 3);
+        let mut reopened = crate::mix::Mixer::with_buses(&[4], 3).unwrap();
+        c.patch.restore(3, &mut reopened.routing).unwrap();
+        adopt(&c, &mut reopened, 4);
+        assert!(reopened.routing.incoming(0));
+        assert!(!reopened.routing.incoming(1));
+        assert_eq!(inspect(0, 2, Some(true)).revision, 4);
+    }
+
+    #[test]
+    fn stereo_chain_sums_post_master_before_clipping_and_fades_across_packets() {
+        let c = Control::with_buses(&[1000], 3).unwrap();
+        let mut m = crate::mix::Mixer::with_buses(&[512], 3).unwrap();
+        let feed = |m: &mut crate::mix::Mixer, n: usize| {
+            let mut audio = [0.; 512];
+            for frame in audio[..n * 2].as_chunks_mut::<2>().0 {
+                frame.copy_from_slice(&[0.5, -0.25]);
+            }
+            m.enqueue(0, Some(&audio[..n * 2]), 2, n).unwrap();
+        };
+        let _ = c.feed(1, 2, Some(true));
+        assert!(c.edit_bus(2, 0, Edit::Mute(false)));
+        assert!(c.edit_master(2, Edit::Fader(500)));
+        let v = adopt(&c, &mut m, 4);
+        feed(&mut m, 1);
+        let mut first = [0.; 2];
+        m.render_bus(&mut first, 1).unwrap();
+        assert_eq!(first, [0.0625, -0.03125]);
+        feed(&mut m, 3);
+        let mut tail = [0.; 6];
+        m.render_bus(&mut tail, 1).unwrap();
+        assert_eq!(tail, [0.125, -0.0625, 0.1875, -0.09375, 0.25, -0.125]);
+        c.patch.apply(&mut m.routing, v, 4);
+        let _ = c.feed(0, 1, Some(true));
+        let v = adopt(&c, &mut m, 1);
+        feed(&mut m, 129);
+        let mut out = [0.; 129 * 6];
+        m.render_all(&mut out).unwrap();
+        for &frame in out.as_chunks::<6>().0 {
+            assert_eq!(frame, [0.75, -0.375, 0.25, -0.125, 0.25, -0.125]);
+        }
+        assert_eq!(m.bus_peaks(), [0.75, 0.25, 0.25]);
+        assert_eq!(m.ready_frames(), 0);
+        c.patch.apply(&mut m.routing, v, 4);
+        let _ = c.feed(1, 2, Some(false));
+        let v = adopt(&c, &mut m, 4);
+        assert_eq!(c.feed(2, 0, Some(true)), "routing transition");
+        feed(&mut m, 5);
+        let mut off = [0.; 10];
+        m.render(&mut off).unwrap();
+        assert_eq!(
+            off,
+            [
+                0.6875, -0.34375, 0.625, -0.3125, 0.5625, -0.28125, 0.5, -0.25, 0.5, -0.25
+            ]
+        );
+        c.patch.apply(&mut m.routing, v, 4);
+        assert!(!m.routing.incoming(1));
+        let _ = c.feed(2, 0, Some(true));
+        adopt(&c, &mut m, 1);
+        feed(&mut m, 1);
+        m.render_bus(&mut first, 2).unwrap();
+        assert_eq!(first, [0.5, -0.25]);
+    }
+
     #[test]
     fn master_state_is_local_to_the_bus_and_shares_the_strip_revision() {
         let c = Control::with_buses(&[800], 2).unwrap();

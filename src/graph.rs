@@ -25,6 +25,49 @@ pub struct Plan {
     sends: Vec<SendLevel>,
 }
 
+/// Resolve dependencies before activation, including zero-gain and reverse-index edges.
+pub(crate) fn schedule(
+    inputs: usize,
+    nodes: usize,
+    edges: &[SendLevel],
+) -> Result<(Vec<usize>, Vec<SendLevel>), Invalid> {
+    let mut outgoing = vec![Vec::new(); nodes];
+    let mut indegree = vec![0; nodes];
+    let mut seen = HashSet::new();
+    for &edge in edges {
+        if edge.to < inputs || edge.to >= nodes || edge.from >= nodes {
+            return Err(Invalid::InvalidPort);
+        }
+        if !edge.gain.is_finite() {
+            return Err(Invalid::InvalidGain);
+        }
+        if !seen.insert((edge.from, edge.to)) {
+            return Err(Invalid::Duplicate);
+        }
+        outgoing[edge.from].push(edge);
+        indegree[edge.to] += 1;
+    }
+    let mut ready: VecDeque<_> = (0..nodes).filter(|&n| indegree[n] == 0).collect();
+    let mut order = Vec::with_capacity(nodes);
+    let mut sends = Vec::with_capacity(edges.len());
+    while let Some(n) = ready.pop_front() {
+        order.push(n);
+        for &edge in &outgoing[n] {
+            if edge.gain != 0. {
+                sends.push(edge);
+            }
+            indegree[edge.to] -= 1;
+            if indegree[edge.to] == 0 {
+                ready.push_back(edge.to);
+            }
+        }
+    }
+    if order.len() != nodes {
+        return Err(Invalid::Feedback);
+    }
+    Ok((order, sends))
+}
+
 impl Plan {
     /// Each node is one mono lane. The first 'inputs' lanes are sources.
     pub fn compile(
@@ -41,40 +84,7 @@ impl Plan {
         let mut samples = Vec::new();
         samples.try_reserve_exact(len).map_err(|_| Invalid::Size)?;
         samples.resize(len, 0.);
-        let mut outgoing = vec![Vec::new(); nodes];
-        let mut indegree = vec![0; nodes];
-        let mut seen = HashSet::new();
-        for &edge in edges {
-            if edge.to < inputs || edge.to >= nodes || edge.from >= nodes {
-                return Err(Invalid::InvalidPort);
-            }
-            if !edge.gain.is_finite() {
-                return Err(Invalid::InvalidGain);
-            }
-            if !seen.insert((edge.from, edge.to)) {
-                return Err(Invalid::Duplicate);
-            }
-            outgoing[edge.from].push(edge);
-            indegree[edge.to] += 1;
-        }
-        let mut ready: VecDeque<_> = (0..nodes).filter(|&n| indegree[n] == 0).collect();
-        let mut visited = 0;
-        let mut sends = Vec::new();
-        while let Some(n) = ready.pop_front() {
-            visited += 1;
-            for &edge in &outgoing[n] {
-                if edge.gain != 0. {
-                    sends.push(edge);
-                }
-                indegree[edge.to] -= 1;
-                if indegree[edge.to] == 0 {
-                    ready.push_back(edge.to);
-                }
-            }
-        }
-        if visited != nodes {
-            return Err(Invalid::Feedback);
-        }
+        let (_, sends) = schedule(inputs, nodes, edges)?;
         Ok(Self {
             frames,
             inputs,

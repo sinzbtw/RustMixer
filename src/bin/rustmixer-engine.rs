@@ -18,6 +18,7 @@ rustmixer-engine --seconds N --silence-to ID
 rustmixer-engine status PID | mixer PID | clock PID PORT | gain PID PORT PERMILLE | stop PID
 rustmixer-engine mute|solo|invert PID PORT on|off
 rustmixer-engine bus-gain PID BUS PERMILLE | bus-mute PID BUS on|off
+rustmixer-engine bus-send PID SOURCE DEST on|off|show
 rustmixer-engine balance PID PORT -1000..1000
 rustmixer-engine route PID PORT ll|rl|lr|rr on|off
 rustmixer-engine tap PID PORT ll|rl|lr|rr pre|post
@@ -37,8 +38,8 @@ GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix
         _ => (None, args.as_slice()),
     };
     match args[0].as_str() {
-        "bus-gain" | "bus-mute" | "status" | "clock" | "gain" | "stop" | "mixer" | "mute"
-        | "solo" | "invert" | "balance" | "route" | "tap" => {
+        "bus-send" | "bus-gain" | "bus-mute" | "status" | "clock" | "gain" | "stop" | "mixer"
+        | "mute" | "solo" | "invert" | "balance" | "route" | "tap" => {
             let switch = |s: &str| -> Result<bool, &'static str> {
                 match s {
                     "on" => Ok(true),
@@ -50,6 +51,14 @@ GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix
                 [a, _] if a == "status" => Request::Status,
                 [a, _, port] if a == "clock" => Request::Clock(port.parse()?),
                 [a, _] if a == "stop" => Request::Stop,
+                [a, _, source, dest, state] if a == "bus-send" => {
+                    let enabled = if state == "show" {
+                        None
+                    } else {
+                        Some(switch(state)?)
+                    };
+                    Request::Feed(dest.parse()?, source.parse()?, enabled)
+                }
                 [a, _, bus, n] if a == "bus-gain" => {
                     Request::Master(bus.parse()?, Edit::Fader(n.parse()?))
                 }
