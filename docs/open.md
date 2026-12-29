@@ -4,7 +4,7 @@ The [plan](plan.md) tracks parallel engine, driver, routing and mixer work. Full
 
 | Work | Current constraint | Resume when |
 |---|---|---|
-| [01.03 Endurance](issues/01.03.md) | Two incomplete logs. The pinned binary and offline checks now preserve and validate the counters. Continue other tasks during the active run | Inspect the final report or a specific failure. After another interruption, investigate process lifetime before repeating |
+| [01.03 Endurance](issues/01.03.md) | The third attempt stopped with 31 polls in 931.38 s, 44,703,360 frames, zero reported xruns and gaps, and an empty final report. Both process handles were gone. An interrupted run cannot establish continuity | First demonstrate that the pinned worker and sampler survive a detached controller and preserve their exit status. Investigate the cause before another full run. Continue engine, routing, Slint and driver work in parallel |
 | [02.01 Distribution](issues/02.01.md) | Signing and authorized installation require external evidence. Local code, builds, offline transport tests, UI and routing proceed | A verified free signing route or an authorized isolated test environment becomes available for the relevant check |
 
 | Task | Blocker | Required evidence |

@@ -72,6 +72,8 @@ The [offline check](../tools/check-soak.ps1) now reconciles final frame counts a
 
 A 30 s control run used two software loopbacks at 48 kHz with 0.5 gain per source and a 10 ms period. The engine produced 1,438,560 frames over 30,044 ms. Five successful polls, zero stalls, timeouts, xruns, discontinuities or service overruns. Processing p99 was 30 µs and maximum 129 µs. Peak was zero. This verifies the reporting path and service timing under silence. The [full workload](performance.md) and hour-long run remain open.
 
+The third incomplete run saved 31 polls through 931.38 s with 44,703,360 frames, zero reported xruns and zero gaps. Neither the engine nor its supervisor survived to provide a final report. The interruption remains [under investigation](open.md). None of the partial logs satisfies the one-hour requirement.
+
 ## Results
 
 Windows 11 x64, shared 48 kHz, two channels. Tested physical capture and outputs separately without audible monitoring.
