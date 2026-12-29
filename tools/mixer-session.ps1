@@ -44,13 +44,18 @@ try {
         Set-Strip balance 1 -350
         Set-Strip invert 1 on
         Set-Strip route 1 @('rl','on')
+        Set-Strip tap 1 @('rl','pre')
+        Set-Strip tap 0 @('rr','pre')
         $during=Read-Mixer
-        if($during.First -ne 750 -or $during.Second -ne 500 -or $during.Revision -ne 6 -or
+        if($during.First -ne 750 -or $during.Second -ne 500 -or $during.Revision -ne 8 -or
+            ($during.StripA -shr 28) -ne 8 -or ($during.StripB -shr 28) -ne 2 -or
             ($during.StripA -band 1024) -eq 0 -or ($during.StripB -band 30720) -ne 22528) {
             throw 'Strip state mismatch'
         }
         $legacy=& $engine status $server.Id
         if($LASTEXITCODE -ne 0 -or $legacy -notmatch 'gains_permille=\[0, 500\]$'){throw 'Effective gain mismatch'}
+        Set-Strip tap 0 @('rr','post')
+        Set-Strip tap 1 @('rl','post')
         Set-Strip mute 0 off
         Set-Strip solo 1 off
         Set-Strip balance 1 0
@@ -60,10 +65,10 @@ try {
     }finally{
         if(!$client.HasExited){$client.Kill()}
     }
-    $received=@(Get-Content $trace | Where-Object {$_ -match '^engine_frames=\d+ applied=11 ipc_us=\d+$'})
+    $received=@(Get-Content $trace | Where-Object {$_ -match '^engine_frames=\d+ applied=15 ipc_us=\d+$'})
     $end=Read-Mixer
     if (!$received.Count -or $end.Frames -le $during.Frames -or $during.Frames -le $start.Frames -or
-        $end.Applied -ne 11 -or $end.Revision -ne 11 -or $end.StripA -ne 750 -or $end.StripB -ne 500) {
+        $end.Applied -ne 15 -or $end.Revision -ne 15 -or $end.StripA -ne 750 -or $end.StripB -ne 500) {
         throw 'Missing confirmed state after client exit'
     }
     "frames=$($end.Frames) revision=$($end.Applied) ack_samples=$($received.Count) gains=$($end.First),$($end.Second)"

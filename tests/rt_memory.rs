@@ -70,6 +70,8 @@ fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
                 .unwrap()
                 .edit(Edit::Mute(n % 3 == 0))
                 .unwrap()
+                .edit(Edit::PreFader((n % 4) as u32, n % 3 == 0))
+                .unwrap()
                 .edit(Edit::Route(2, n % 7 == 0))
                 .unwrap();
             mixer.apply_strips(&[a.word(), b.word()], 240).unwrap();

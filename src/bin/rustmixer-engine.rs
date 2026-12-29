@@ -19,12 +19,14 @@ rustmixer-engine status PID | mixer PID | gain PID PORT PERMILLE | stop PID
 rustmixer-engine mute|solo|invert PID PORT on|off
 rustmixer-engine balance PID PORT -1000..1000
 rustmixer-engine route PID PORT ll|rl|lr|rr on|off
+rustmixer-engine tap PID PORT ll|rl|lr|rr pre|post
 Add --recover to opt into reopening the same endpoint IDs for up to 10 seconds after invalidation.
 GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix.");
         return Ok(());
     }
     match args[0].as_str() {
-        "status" | "gain" | "stop" | "mixer" | "mute" | "solo" | "invert" | "balance" | "route" => {
+        "status" | "gain" | "stop" | "mixer" | "mute" | "solo" | "invert" | "balance" | "route"
+        | "tap" => {
             let switch = |s: &str| -> Result<bool, &'static str> {
                 match s {
                     "on" => Ok(true),
@@ -49,7 +51,7 @@ GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix
                     }
                     Request::Edit(i.parse()?, Edit::Balance(balance))
                 }
-                [a, _, i, name, n] if a == "route" => {
+                [a, _, i, name, n] if a == "route" || a == "tap" => {
                     let edge = match name.as_str() {
                         "ll" => 0,
                         "rl" => 1,
@@ -57,7 +59,13 @@ GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix
                         "rr" => 3,
                         _ => return Err("Use ll, rl, lr or rr".into()),
                     };
-                    Request::Edit(i.parse()?, Edit::Route(edge, switch(n)?))
+                    let edit = match (a.as_str(), n.as_str()) {
+                        ("route", _) => Edit::Route(edge, switch(n)?),
+                        (_, "pre") => Edit::PreFader(edge, true),
+                        (_, "post") => Edit::PreFader(edge, false),
+                        _ => return Err("Use pre or post".into()),
+                    };
+                    Request::Edit(i.parse()?, edit)
                 }
                 _ => return Err("Use --help for command syntax".into()),
             };

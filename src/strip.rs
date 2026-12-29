@@ -15,6 +15,7 @@ pub enum Edit {
     Invert(bool),
     Route(u32, bool),
     Balance(i32),
+    PreFader(u32, bool),
 }
 
 impl Edit {
@@ -27,6 +28,7 @@ impl Edit {
             (7, 0..=1) => Some(Self::Invert(n != 0)),
             (8..=11, 0..=1) => Some(Self::Route(kind - 8, n != 0)),
             (12, 0..=2000) => Some(Self::Balance(n as i32 - 1000)),
+            (13..=16, 0..=1) => Some(Self::PreFader(kind - 13, n != 0)),
             _ => None,
         }
     }
@@ -39,6 +41,7 @@ impl Edit {
             Self::Invert(b) => (7, b.into()),
             Self::Route(i @ 0..=3, b) => (8 + i, b.into()),
             Self::Balance(n @ -1000..=1000) => (12, (n + 1000) as u32),
+            Self::PreFader(i @ 0..=3, b) => (13 + i, b.into()),
             _ => (u32::MAX, 0),
         }
     }
@@ -46,7 +49,7 @@ impl Edit {
 
 /// A plain permille gain is straight stereo. Bits 0..9 contain gain, then
 /// mute, solo and polarity. Bits 13..16 toggle the four default sends.
-/// Bits 17..27 hold signed balance in two's complement. Higher bits are reserved.
+/// Bits 17..27 hold signed balance in two's complement. Bits 28..31 select pre-fader taps.
 #[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
 pub struct Strip(u32);
 
@@ -57,7 +60,7 @@ impl Strip {
 
     pub fn from_word(word: u32) -> Option<Self> {
         let s = Self(word);
-        (word >> 28 == 0 && s.gain() <= 1000 && s.balance().abs() <= 1000).then_some(s)
+        (s.gain() <= 1000 && s.balance().abs() <= 1000).then_some(s)
     }
 
     pub fn word(self) -> u32 {
@@ -82,6 +85,10 @@ impl Strip {
         ((self.0 & ROUTES) >> 13) ^ DIRECT
     }
 
+    pub fn pre_fader(self) -> u32 {
+        self.0 >> 28
+    }
+
     pub fn edit(self, command: Edit) -> Option<Self> {
         let (mask, replacement) = match command {
             Edit::Fader(n @ 0..=1000) => (GAIN, n),
@@ -89,6 +96,10 @@ impl Strip {
             Edit::Solo(on) => (SOLO, if on { SOLO } else { 0 }),
             Edit::Invert(on) => (INVERT, if on { INVERT } else { 0 }),
             Edit::Balance(n @ -1000..=1000) => (BALANCE, ((n as u32) & 0x7ff) << 17),
+            Edit::PreFader(cell @ 0..=3, on) => {
+                let bit = 1 << (28 + cell);
+                (bit, if on { bit } else { 0 })
+            }
             Edit::Route(cell @ 0..=3, on) => {
                 let bit = 1 << cell;
                 let sends = if on {
@@ -108,15 +119,21 @@ impl Strip {
         if self.muted() || (any_solo && !self.solo()) {
             return [0.; 4];
         }
-        let gain = self.gain() as f32 / 1000. * if self.inverted() { -1. } else { 1. };
+        let fader = self.gain() as f32 / 1000.;
+        let polarity = if self.inverted() { -1. } else { 1. };
         let balance = self.balance() as f32 / 1000.;
-        let left = gain * (1. - balance.max(0.));
-        let right = gain * (1. + balance.min(0.));
+        let left = polarity * (1. - balance.max(0.));
+        let right = polarity * (1. + balance.min(0.));
         let mask = self.routes();
         let mut result = [0.; 4];
         for (n, v) in result.iter_mut().enumerate() {
             if mask & (1 << n) != 0 {
-                *v = if n % 2 == 0 { left } else { right };
+                let level = if self.pre_fader() & (1 << n) != 0 {
+                    1.
+                } else {
+                    fader
+                };
+                *v = level * if n % 2 == 0 { left } else { right };
             }
         }
         result
@@ -147,7 +164,20 @@ mod tests {
             assert_eq!(Strip::from_word(candidate.word()), Some(candidate));
         }
         assert!(Strip::new(1001).is_none());
-        assert!(Strip::from_word(1 << 28).is_none());
+        for mask in 0..16 {
+            let mut strip = first;
+            for cell in 0..4 {
+                let edit = Edit::PreFader(cell, mask & (1 << cell) != 0);
+                let (kind, n) = edit.words();
+                assert_eq!(Edit::decode(kind, n), Some(edit));
+                strip = strip.edit(edit).unwrap();
+            }
+            assert_eq!(strip.pre_fader(), mask);
+            assert_eq!(strip.word() & 0x0fff_ffff, first.word());
+            assert_eq!(Strip::from_word(strip.word()), Some(strip));
+        }
+        assert!(Edit::decode(13, 2).is_none());
+        assert!(Edit::decode(17, 0).is_none());
         assert!(Strip::from_word(1001 << 17).is_none());
         assert!(Strip::from_word(1024 << 17).is_none());
         assert!(Edit::decode(5, 2).is_none());

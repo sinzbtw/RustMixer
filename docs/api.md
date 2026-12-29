@@ -25,10 +25,11 @@ Requests keep the existing message length and little-endian word order. Legacy s
 | 5–7 | Input | Mute, solo, invert respectively. Each accepts 0 or 1 |
 | 8–11 | Input | LL, RL, LR, RR sends in output-row order. Each accepts 0 or 1 |
 | 12 | Input | Balance plus 1000, from 0 through 2000 inclusive |
+| 13–16 | Input | LL, RL, LR, RR taps. Each accepts 0 for post-fader or 1 for pre-fader |
 
-The extended reply reports saved gains and appends `strips=[word:peak, ...]` in input order. Both fields are hexadecimal u32. The strip word encodes gain in bits 0–9, mute/solo/invert in 10–12, route bits XOR 9 in 13–16 and signed two's-complement balance in 17–27. Bits 28–31 are reserved and must be zero. The peak uses finite nonnegative f32 bits. Reject out-of-range fields, inconsistent counts or mismatched gain values. [CLI and behavior](engine.md#live-input-strips).
+The extended reply reports saved gains and appends `strips=[word:peak, ...]` in input order. Both fields are hexadecimal u32. The strip word encodes gain in bits 0–9, mute/solo/invert in 10–12, route bits XOR 9 in 13–16 and signed two's-complement balance in 17–27. Bits 28–31 select pre-fader taps for LL, RL, LR and RR respectively. A zero mask preserves post-fader behavior. Clients that enforce the former reserved-bit check need an update before reading pre-fader snapshots. The peak uses finite nonnegative f32 bits. Reject out-of-range fields, inconsistent counts or mismatched gain values. [CLI and behavior](engine.md#live-input-strips).
 
-Ports are zero-based within the running engine. Use `mixer PID` to read all strip flags. The extended replies preserve the fader while muted or excluded by solo. Controls carry absolute values. Changing one route preserves the other sends. Status and gain keep their existing wire shape. Revisions acknowledge targets, and the DSP smooths the change separately. Peak samples are instantaneous and independent of control revisions. The IPC payload contains no device names or PCM.
+Ports are zero-based within the running engine. Use `mixer PID` to read all strip flags. The extended replies preserve the fader while muted or excluded by solo. Controls carry absolute values. Changing one route preserves the other sends. Use `tap PID PORT ll|rl|lr|rr pre|post` to select a tap independently of the route state. Status and gain keep their existing wire shape. Revisions acknowledge targets, and the DSP smooths the change separately. Peak samples are instantaneous and independent of control revisions. The IPC payload contains no device names or PCM.
 
 ## Full IPC design
 

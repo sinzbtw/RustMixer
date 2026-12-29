@@ -357,6 +357,49 @@ mod tests {
     }
 
     #[test]
+    fn taps_are_independent_and_respect_mute_solo_balance_and_polarity() {
+        use crate::strip::Edit::*;
+        let mut mixer = Mixer::prepare(&[4]).unwrap();
+        let mut strip = Strip::new(500)
+            .unwrap()
+            .edit(Invert(true))
+            .unwrap()
+            .edit(Balance(500))
+            .unwrap();
+        for cell in 0..4 {
+            strip = strip.edit(Route(cell, true)).unwrap();
+        }
+        for mask in 0..16 {
+            for cell in 0..4 {
+                strip = strip.edit(PreFader(cell, mask & (1 << cell) != 0)).unwrap();
+            }
+            let mut frame = |state: Strip, ramp| {
+                mixer.apply_strips(&[state.word()], ramp).unwrap();
+                mixer.enqueue(0, Some(&[0.5, -0.125]), 2, 1).unwrap();
+                let mut out = [0.; 2];
+                mixer.render(&mut out).unwrap();
+                out
+            };
+            let at = |i: u32| if mask & (1u32 << i) != 0 { 1. } else { 0.5 };
+            let expected = [-0.25 * at(0) + 0.125 * at(1), -0.25 * at(2) + 0.125 * at(3)];
+            assert_eq!(frame(strip, 1), expected);
+            assert_eq!(frame(strip.edit(Mute(true)).unwrap(), 1), [0., 0.]);
+            assert_eq!(strip.coefficients(true), [0.; 4]);
+            assert_eq!(frame(strip, 2), expected.map(|v| v * 0.5));
+            assert_eq!(frame(strip, 2), expected);
+        }
+        let pre = Strip::new(0).unwrap().edit(PreFader(0, true)).unwrap();
+        mixer.apply_strips(&[0], 1).unwrap();
+        mixer.enqueue(0, None, 1, 1).unwrap();
+        mixer.render(&mut [0.; 2]).unwrap();
+        mixer.apply_strips(&[pre.word()], 2).unwrap();
+        mixer.enqueue(0, Some(&[0.5; 2]), 1, 2).unwrap();
+        let mut out = [0.; 4];
+        mixer.render(&mut out).unwrap();
+        assert_eq!(out, [0.25, 0., 0.5, 0.]);
+    }
+
+    #[test]
     fn routing_ramps_cross_block_boundaries_and_invalid_changes_are_atomic() {
         let mut m = Mixer::prepare(&[4, 4]).unwrap();
         m.apply_strips(&[1000, 0], 1).unwrap();

@@ -53,12 +53,16 @@ $engine = './target/release/rustmixer-engine.exe'
 & $engine mute $engineId 0 on
 & $engine balance $engineId 0 -350
 & $engine route $engineId 0 rl on
+& $engine tap $engineId 0 rl pre
+& $engine tap $engineId 0 rl post
 & $engine route $engineId 0 rl off
 & $engine balance $engineId 0 0
 & $engine mute $engineId 0 off
 ```
 
-Each accepted edit changes a single field. At the next service boundary the engine derives the solo set and applies one validated revision. The four sends ramp over 5 ms without rebuilding the plan, allocating scratch or reopening a stream. A reopened stream group receives the current settings. The state belongs to the engine process for its lifetime. Persisted profiles, more than one independently configurable output bus, pre/post selection, multichannel layouts beyond stereo and the node editor remain open.
+Each active cell in **Matrix** has a tap selector. Post-fader is the default. Pre-fader takes that source at unity before the input gain, even at a zero fader setting. Both positions respect mute, solo exclusion, balance and polarity. Mute silences both positions after the ramp. Switching a send off retains the tap for its next activation. Neither tap changes the input meter. The legacy status field describes the gated fader. Use the extended mixer reply to inspect a pre-fader send.
+
+Each accepted edit changes a single field. At the next service boundary the engine derives the solo set and applies one validated revision. The four sends ramp over 5 ms without rebuilding the plan, allocating scratch or reopening a stream. A reopened stream group receives the current settings. The state belongs to the engine process for its lifetime. Persisted profiles, more than one independently configurable output bus, multichannel layouts beyond stereo and the node editor remain open.
 
 ### Strip verification
 
@@ -113,7 +117,9 @@ Windows 11 x64, shared 48 kHz, two channels. Tested physical capture and outputs
 
 ### Live stereo mixer verification
 
-Local release build. [Two-port session](../tools/mixer-session.ps1) on two explicitly selected 48 kHz software loopbacks, analysis mode only. Launch the release engine and Slint build via `./tools/mixer-session.ps1 -Loopback $ids -Run local-strips-01` after selecting the two local IDs in `$ids`. Use a new case name per run. The control script sends 11 absolute edits, checks both wire layouts and requires an applied revision in the native client's trace. The script checks frame progress after the Slint client exits. The run confirmed revision 11 in 44 client updates, restored the first fader at 750 after unmute, retained 500 on the other and processed 276,960 frames in 5.809 s. No xruns, gaps or service overruns. At a 10 ms period, service p99 was 29 µs and maximum 51 µs. Peak was zero.
+Local release build. [Two-port session](../tools/mixer-session.ps1) on two explicitly selected 48 kHz software loopbacks, analysis mode only. Launch the release engine and Slint build via `./tools/mixer-session.ps1 -Loopback $ids -Run local-strips-01` after selecting the two local IDs in `$ids`. Use a new case name per run. The original control script sent 11 absolute edits, checked both wire layouts and required an applied revision in the native client's trace. The script checks frame progress after the Slint client exits. The run confirmed revision 11 in 44 client updates, restored the first fader at 750 after unmute, retained 500 on the other and processed 276,960 frames in 5.809 s. No xruns, gaps or service overruns. At a 10 ms period, service p99 was 29 µs and maximum 51 µs. Peak was zero.
+
+The current script also sets and restores two tap selectors, including the high bit of the second stereo output row. On two silent software loopbacks, the release engine applied revision 15 and the client reported 42 matching samples. The run produced 277,440 frames in 5.816 s. Service p99 was 24 µs and maximum 94 µs at a 10 ms period. Peak was zero. No xruns, gaps, timeouts, losses or overruns were reported. Signal verification uses the offline mixer test in [mix.rs](../src/mix.rs) with distinct left and right samples, all 16 tap combinations, mute and solo gates, balance, inversion and a two-frame transition at zero gain. The [allocator test](../tests/rt_memory.rs) includes tap edits over 4,096 iterations. Nonzero hardware playback remains open.
 
 A separate run on the same type of bench processed 8,671,200 frames in 180.702 s. Two concurrent Slint PID clients received revisions 4 and 7 after external control messages. Their individual traces contained 553 and 17 reports of revision 4, then 551 and 81 reports of revision 7 respectively. Status advanced after the second client closed. The stored gain of input 0 changed from 500 to 875 while muted and survived unmute. Engine p99 25 µs, maximum 170 µs. The signal was silent. There were zero xruns, gaps, timeouts, dropped packets or service calls over period. This covers model delivery from a common server under silence. It leaves visual confirmation of mouse interaction, accessibility, peak behavior under nonzero input and timing of presentation open.
 

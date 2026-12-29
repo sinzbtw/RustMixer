@@ -624,6 +624,7 @@ mod tests {
             Edit::Invert(true),
             Edit::Route(1, true),
             Edit::Balance(-350),
+            Edit::PreFader(3, true),
             Edit::Fader(840),
         ] {
             let request = Request::Edit(0, edit);
@@ -635,6 +636,7 @@ mod tests {
             Edit::Balance(-1001),
             Edit::Fader(1001),
             Edit::Route(4, false),
+            Edit::PreFader(4, true),
         ] {
             assert_eq!(Request::decode(&Request::Edit(1, invalid).encode()), None);
             assert!(!control.edit(0, invalid));
@@ -647,6 +649,7 @@ mod tests {
         assert_eq!(state.gains, [840, 200]);
         assert!(state.strips[0].muted() && state.strips[0].solo());
         assert_eq!(state.strips[0].balance(), -350);
+        assert_eq!(state.strips[0].pre_fader(), 8);
         assert!(control.edit(0, Edit::Mute(false)));
         assert_eq!(Snapshot::parse(&control.report()).unwrap().gains, [840, 0]);
         for bad in [

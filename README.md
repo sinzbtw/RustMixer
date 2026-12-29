@@ -56,7 +56,7 @@ $engineId = Read-Host 'Engine PID'
 ./target/release/slint-lab.exe --engine $engineId
 ```
 
-Select **Mixer** to adjust input gain, balance, polarity, Mute and Solo. Mute preserves the fader setting. **Matrix** controls the four stereo sends from each input to the shared bus. The meters show input levels before the faders and the mixed bus peak. Both views share the running engine. Closing the window detaches the client. The engine continues until its time limit or an explicit stop command. Check the counters with `./target/release/rustmixer-engine.exe status $engineId`. [Strip controls and limitations](docs/engine.md#live-input-strips).
+Select **Mixer** to adjust input gain, balance, polarity, Mute and Solo. Mute preserves the fader setting. **Matrix** controls the four stereo sends from each input to the shared bus. Each active send defaults to **Post-fader**. **Pre-fader** bypasses the gain slider even at zero. Mute silences both modes. The meters show input levels before the faders and the mixed bus peak. Both views share the running engine. Closing the window detaches the client. The engine continues until its time limit or an explicit stop command. Check the counters with `./target/release/rustmixer-engine.exe status $engineId`. [Strip controls and limitations](docs/engine.md#live-input-strips).
 
 ## Use the Slint monitor
 

@@ -17,6 +17,7 @@ slint::slint! {
 
     export struct Channel {
         gain: int, balance: int, muted: bool, solo: bool, inverted: bool,
+        pre-ll: bool, pre-rl: bool, pre-lr: bool, pre-rr: bool,
         ll: bool, rl: bool, lr: bool, rr: bool, suppressed: bool,
     }
 
@@ -126,7 +127,7 @@ slint::slint! {
             if root.channels.length > 0: ListView {
                 content-width: self.visible-width;
                 for row[i] in root.channels: Rectangle {
-                    height: root.matrix ? 103px : 148px;
+                    height: root.matrix ? 145px : 148px;
                     VerticalLayout {
                         padding-top: 8px; padding-bottom: 12px; padding-right: 16px; spacing: 7px;
                         HorizontalLayout {
@@ -175,14 +176,46 @@ slint::slint! {
                         }
                         if root.matrix: HorizontalLayout {
                             spacing: 7px;
-                            Switch {label: @tr("L → L"); active: row.ll; enabled: root.connected; switch-now => {root.commit(i,8,row.ll ? 0 : 1);} }
-                            Switch {label: @tr("R → L"); active: row.rl; enabled: root.connected; switch-now => {root.commit(i,9,row.rl ? 0 : 1);} }
-                            Switch {label: @tr("L → R"); active: row.lr; enabled: root.connected; switch-now => {root.commit(i,10,row.lr ? 0 : 1);} }
-                            Switch {label: @tr("R → R"); active: row.rr; enabled: root.connected; switch-now => {root.commit(i,11,row.rr ? 0 : 1);} }
+                            VerticalLayout {
+                                spacing: 4px;
+                                Switch {label: @tr("L → L"); active: row.ll; enabled: root.connected; switch-now => {root.commit(i,8,row.ll ? 0 : 1);} }
+                                Switch {
+                                    label: row.pre-ll ? @tr("Pre-fader") : @tr("Post-fader");
+                                    active: row.pre-ll; enabled: root.connected && row.ll; accent: #ffca67;
+                                    switch-now => {root.commit(i,13,row.pre-ll ? 0 : 1);}
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 4px;
+                                Switch {label: @tr("R → L"); active: row.rl; enabled: root.connected; switch-now => {root.commit(i,9,row.rl ? 0 : 1);} }
+                                Switch {
+                                    label: row.pre-rl ? @tr("Pre-fader") : @tr("Post-fader");
+                                    active: row.pre-rl; enabled: root.connected && row.rl; accent: #ffca67;
+                                    switch-now => {root.commit(i,14,row.pre-rl ? 0 : 1);}
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 4px;
+                                Switch {label: @tr("L → R"); active: row.lr; enabled: root.connected; switch-now => {root.commit(i,10,row.lr ? 0 : 1);} }
+                                Switch {
+                                    label: row.pre-lr ? @tr("Pre-fader") : @tr("Post-fader");
+                                    active: row.pre-lr; enabled: root.connected && row.lr; accent: #ffca67;
+                                    switch-now => {root.commit(i,15,row.pre-lr ? 0 : 1);}
+                                }
+                            }
+                            VerticalLayout {
+                                spacing: 4px;
+                                Switch {label: @tr("R → R"); active: row.rr; enabled: root.connected; switch-now => {root.commit(i,11,row.rr ? 0 : 1);} }
+                                Switch {
+                                    label: row.pre-rr ? @tr("Pre-fader") : @tr("Post-fader");
+                                    active: row.pre-rr; enabled: root.connected && row.rr; accent: #ffca67;
+                                    switch-now => {root.commit(i,16,row.pre-rr ? 0 : 1);}
+                                }
+                            }
                         }
                         Text {
                             height: 16px; font-size: 12px; color: row.suppressed ? #ffbf8e : #96b1c9;
-                            text: row.muted ? @tr("Muted") : row.suppressed ? @tr("Excluded by solo") : !row.ll && !row.rl && !row.lr && !row.rr ? @tr("No active sends") : @tr("To stereo bus");
+                            text: row.muted ? @tr("Muted") : row.suppressed ? @tr("Excluded by solo") : !row.ll && !row.rl && !row.lr && !row.rr ? @tr("No active sends") : (row.ll && row.pre-ll) || (row.rl && row.pre-rl) || (row.lr && row.pre-lr) || (row.rr && row.pre-rr) ? @tr("Pre-fader sends bypass input gain") : @tr("To stereo bus");
                         }
                         Rectangle { height: 1px; background: #2b3644; }
                     }
@@ -291,12 +324,17 @@ pub fn open(pid: u32, seconds: Option<u64>) -> Result<(), Box<dyn std::error::Er
                     let any_solo = snapshot.strips.iter().any(|s| s.solo());
                     let rows = snapshot.strips.iter().map(|s| {
                         let routes = s.routes();
+                        let pre = s.pre_fader();
                         Channel {
                             gain: s.gain() as i32,
                             balance: s.balance(),
                             muted: s.muted(),
                             solo: s.solo(),
                             inverted: s.inverted(),
+                            pre_ll: pre & 1 != 0,
+                            pre_rl: pre & 2 != 0,
+                            pre_lr: pre & 4 != 0,
+                            pre_rr: pre & 8 != 0,
                             ll: routes & 1 != 0,
                             rl: routes & 2 != 0,
                             lr: routes & 4 != 0,
