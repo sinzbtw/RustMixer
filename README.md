@@ -44,6 +44,8 @@ $destination = Read-Host 'Playback device name or ID'
 
 Add `--analysis-rate 44100` to `--analyze` to process the mix at 44.1 kHz. RustMixer converts differing input rates in memory and reports the filter delay in output frames. [Rate conversion and test results](docs/engine.md#nominal-rate-conversion).
 
+For inputs with independent clocks, add `--sync-clocks` to `--analyze`. Input 0 sets the pace. Inspect each input with `rustmixer-engine clock PID PORT`. [Clock correction and current limits](docs/rate-conversion.md#adaptive-clock-control).
+
 Add `--recover` at launch to allow up to ten seconds for the same endpoint IDs to return after a device interruption. The original duration includes recovery time. The engine counts the interruption and reloads the current gains.
 
 If an endpoint is busy, select a free one or end the test. RustMixer keeps your system defaults intact. The separate `--monitor-to` option plays a live mix and requires an isolated route to prevent feedback. See [engine commands and limitations](docs/engine.md).

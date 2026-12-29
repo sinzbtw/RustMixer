@@ -119,6 +119,45 @@ pub fn wait(events: &[HANDLE]) -> Result<Option<usize>> {
     Err(Error::from_thread())
 }
 
+pub struct RenderTime {
+    clock: IAudioClock,
+    frequency: u64,
+}
+
+impl RenderTime {
+    pub fn frequency(&self) -> u64 {
+        self.frequency
+    }
+
+    pub(crate) fn sample(&self) -> Result<Option<crate::clock_sync::Point>> {
+        Ok(self
+            .read()?
+            .map(|(position, tick)| crate::clock_sync::Point {
+                position,
+                tick,
+                frequency: self.frequency,
+                epoch: 0,
+            }))
+    }
+
+    /// Position ticks in device units and QPC in 100 ns, sampled together.
+    pub fn read(&self) -> Result<Option<(u64, u64)>> {
+        use windows::core::Interface;
+        let mut position = 0;
+        let mut tick = 0;
+        // The generated Result<()> wrapper merges S_FALSE with S_OK. A late
+        // reading must be skipped, with no retry loop inside the device event.
+        let status = unsafe {
+            (self.clock.vtable().GetPosition)(self.clock.as_raw(), &mut position, &mut tick)
+        };
+        status.ok()?;
+        if status != S_OK || tick == 0 {
+            return Ok(None);
+        }
+        Ok(Some((position, tick)))
+    }
+}
+
 pub struct Output<'a> {
     writer: IAudioRenderClient,
     pub stream: Stream<'a>,
@@ -133,6 +172,16 @@ impl<'a> Output<'a> {
         let output = Self { writer, stream };
         output.silence(output.stream.frames)?;
         Ok(output)
+    }
+
+    /// Acquire the render master once, before raising worker priority.
+    pub fn timebase(&self) -> Result<RenderTime> {
+        let clock: IAudioClock = unsafe { self.stream.client.GetService()? };
+        let frequency = unsafe { clock.GetFrequency()? };
+        if frequency == 0 {
+            return Err(Error::from_hresult(E_INVALIDARG));
+        }
+        Ok(RenderTime { clock, frequency })
     }
 
     pub fn available(&self) -> Result<u32> {

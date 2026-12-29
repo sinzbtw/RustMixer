@@ -33,6 +33,14 @@ pub struct Metrics {
     pub peak: f32,
 }
 
+/// The rate master is prepared with the group, before the event worker starts.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClockMode {
+    Fixed,
+    FirstInput,
+    Playback,
+}
+
 pub struct Mixer {
     ports: Vec<Port>,
     // Bus-major sends share one captured quantum and one compiled summing kernel.
@@ -115,16 +123,47 @@ impl Mixer {
         rates: &[u32],
         target: u32,
     ) -> Result<Self, Invalid> {
+        Self::with_clocks(capacities, buses, rates, target, ClockMode::Fixed)
+    }
+
+    pub fn with_clocks(
+        capacities: &[usize],
+        buses: usize,
+        rates: &[u32],
+        target: u32,
+        mode: ClockMode,
+    ) -> Result<Self, Invalid> {
         if capacities.len() != rates.len() {
             return Err(Invalid::Size);
         }
-        let delay = common_delay(rates, target)?;
+        let mut delay = common_delay(rates, target)?;
+        if mode != ClockMode::Fixed {
+            if !crate::resample::supported(target)
+                || !rates.iter().copied().all(crate::resample::supported)
+            {
+                return Err(Invalid::Size);
+            }
+            delay = delay.max(31);
+        }
         let mut mixer = Self::with_buses(capacities, buses)?;
-        for (port, &rate) in mixer.ports.iter_mut().zip(rates) {
-            port.converter = Converter::prepare(rate, target, delay);
+        for (index, (port, &rate)) in mixer.ports.iter_mut().zip(rates).enumerate() {
+            let slave = match mode {
+                ClockMode::FirstInput => index != 0,
+                ClockMode::Playback => true,
+                ClockMode::Fixed => false,
+            };
+            port.converter = if slave {
+                Converter::lane(rate, target, delay, true)
+            } else {
+                Converter::prepare(rate, target, delay)
+            };
         }
         mixer.conversion_delay = delay;
         Ok(mixer)
+    }
+
+    pub(crate) fn steer(&mut self, index: usize, ppb: i32) {
+        self.ports[index].converter.steer(ppb);
     }
 
     pub(crate) fn discontinuity(&mut self, index: usize) {
@@ -513,6 +552,78 @@ mod tests {
         let mut out = [0.; 4];
         mixer.render(&mut out).unwrap();
         assert_eq!(out, [0.25, 0., 0.5, 0.]);
+    }
+
+    #[test]
+    fn asynchronous_lane_follows_fast_and_slow_packets_through_the_live_fifo() {
+        use crate::clock_sync::{Point, Servo, State};
+        use std::f64::consts::TAU;
+        for actual in [47988u64, 48012, 48024] {
+            let mut mixer = Mixer::with_clocks(
+                &[1024, 1024],
+                1,
+                &[48000, 48000],
+                48000,
+                ClockMode::FirstInput,
+            )
+            .unwrap();
+            mixer.apply_strips(&[0, 1000], 1).unwrap();
+            assert_eq!(mixer.conversion_delay, 31);
+            let mut servo = Servo::start(false);
+            let mut input = 0_u64;
+            let mut graph = 0_u64;
+            let mut tone = [0.; 481];
+            let mut worst = 0;
+            let mut last = 0.;
+            let mut greatest = 0.0f32;
+            let mut block = [0.; 2 * 481];
+            // 40 s of generated PCM. Independent generator and master packet
+            // counts drive the real FIFOs, ASRC, envelope, bus and renderer.
+            for i in 0..4000_u64 {
+                let tick = 1 + i * 100000;
+                let stamp = |position| {
+                    Some(Point {
+                        position,
+                        tick,
+                        frequency: 48000,
+                        epoch: 0,
+                    })
+                };
+                let count = (actual * (i + 1) / 100 - input) as usize;
+                for (j, slot) in tone[..count].iter_mut().enumerate() {
+                    *slot = (TAU * 1000. * (input + j as u64) as f64 / actual as f64).sin() as f32
+                        * 0.25;
+                }
+                mixer.enqueue(1, Some(&tone[..count]), 1, count).unwrap();
+                mixer.enqueue(0, None, 2, 480).unwrap();
+                let frames = mixer.ready_frames();
+                let mixed = &mut block[..2 * frames];
+                mixer.render(mixed).unwrap();
+                for &[l, r] in mixed.as_chunks::<2>().0 {
+                    assert_eq!(l, r);
+                    if graph > 2048 {
+                        assert!((l - last).abs() < 0.034);
+                        greatest = greatest.max(l.abs());
+                    }
+                    last = l;
+                    graph += 1;
+                }
+                let error = mixer.queued(1) as i64 - mixer.queued(0) as i64;
+                worst = worst.max(error.abs());
+                let trim = servo.update(stamp(input), stamp(i * 480), error, 48000);
+                mixer.steer(1, trim);
+                input += count as u64;
+            }
+            println!(
+                "synthetic_source={actual} graph_frames={graph} max_queue_delta={worst} trim_ppb={}",
+                servo.reading.trim
+            );
+            assert_eq!(servo.reading.state, State::Tracking);
+            assert_eq!(mixer.stats.missed + mixer.stats.discarded, 0);
+            assert!(greatest > 0.249 && greatest < 0.251 && worst < 180);
+            assert_eq!(graph + mixer.queued(0) as u64, 4000 * 480);
+            assert!(mixer.queued(0) + mixer.queued(1) < 40);
+        }
     }
 
     #[test]

@@ -3,7 +3,8 @@
 param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string[]]$Loopback,
     [Parameter(Mandatory)][ValidatePattern('^[a-zA-Z0-9_-]+$')][string]$Run,
-    [ValidateRange(8000,192000)][int]$AnalysisRate = 48000
+    [ValidateRange(8000,192000)][int]$AnalysisRate = 48000,
+    [switch]$SyncClocks
 )
 $ErrorActionPreference = 'Stop'
 if ($Loopback.Count -ne 2 -or $Loopback[0] -eq $Loopback[1] -or
@@ -18,6 +19,7 @@ if (Test-Path -LiteralPath $folder){throw 'Use a fresh case name'}
 [void][IO.Directory]::CreateDirectory($folder)
 $arguments=@('--seconds',45,'--analyze','--aux','--aux')
 $arguments+=@('--analysis-rate',$AnalysisRate)
+if($SyncClocks){$arguments+='--sync-clocks'}
 foreach($endpoint in $Loopback){$arguments+=@('--loopback',('"'+$endpoint+'"'),'500')}
 $server=Start-Process $engine -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput "$folder/engine.txt"
 function Read-Mixer([int]$Bus=0) {
@@ -94,10 +96,10 @@ try {
     }
     foreach($portIndex in @(0,1)) {
         $timing=& $engine clock $server.Id $portIndex
-        if($LASTEXITCODE -or $timing -notmatch "^input=$portIndex rate=\d+ mix=$AnalysisRate .*queued=(\d+) high=(\d+) capacity=(\d+)$" -or
-            [long]$Matches[1] -gt [long]$Matches[2] -or [long]$Matches[2] -gt [long]$Matches[3] -or [long]$Matches[2] -eq 0) {
-            throw 'Invalid input timing or queue watermark'
-        }
+        if($LASTEXITCODE){throw 'Input clock request failed'}
+        $role=if(!$SyncClocks){'fixed'}elseif(!$portIndex){'master'}else{'follower'}
+        $pair=& "$PSScriptRoot/clock-sample.ps1" -Wire $timing -Index $portIndex -Role $role -GraphRate $AnalysisRate -RequirePair
+        if(!$pair.high){throw 'No observed queue activity'}
         $timing
     }
     $end=Read-Mixer

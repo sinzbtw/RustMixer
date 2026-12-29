@@ -4,23 +4,11 @@ use rustmixer_lab::{
     wasapi::{Multimedia, Output, wait},
 };
 use std::time::{Duration, Instant};
-use windows::Win32::Media::Audio::IAudioClock;
 
 #[derive(Clone, Copy)]
 struct Reading {
     position: u64,
     qpc: u64,
-}
-
-fn read(clock: &IAudioClock) -> windows::core::Result<Reading> {
-    let mut sample = Reading {
-        position: 0,
-        qpc: 0,
-    };
-    unsafe {
-        clock.GetPosition(&mut sample.position, Some(&mut sample.qpc))?;
-    }
-    Ok(sample)
 }
 
 fn elapsed(first: Reading, last: Reading, hz: u64) -> Option<f64> {
@@ -57,17 +45,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let outputs = [left?, right?];
     let events = outputs.each_ref().map(|o| o.stream.event());
-    let clocks: [IAudioClock; 2] = unsafe {
-        [
-            outputs[0].stream.client.GetService()?,
-            outputs[1].stream.client.GetService()?,
-        ]
-    };
-    let freq = unsafe { [clocks[0].GetFrequency()?, clocks[1].GetFrequency()?] };
+    let clocks = [outputs[0].timebase()?, outputs[1].timebase()?];
+    let freq = clocks.each_ref().map(|clock| clock.frequency());
     let mut observations = Vec::with_capacity(seconds as usize + 1);
     let mut frames = [0u64; 2];
     let mut empty = [0u32; 2];
     let mut timeouts = 0;
+    let mut invalid = 0;
     let priority = Multimedia::audio()?;
     outputs[0].stream.start()?;
     outputs[1].stream.start()?;
@@ -86,11 +70,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             timeouts += 1;
         }
         if start.elapsed() >= next {
-            observations.push((
-                start.elapsed().as_secs_f64(),
-                read(&clocks[0])?,
-                read(&clocks[1])?,
-            ));
+            if let (Some((a, ta)), Some((b, tb))) = (clocks[0].read()?, clocks[1].read()?) {
+                observations.push((
+                    start.elapsed().as_secs_f64(),
+                    Reading {
+                        position: a,
+                        qpc: ta,
+                    },
+                    Reading {
+                        position: b,
+                        qpc: tb,
+                    },
+                ));
+            } else {
+                invalid += 1;
+            }
             next += Duration::from_secs(1);
         }
     }
@@ -106,7 +100,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let &(zero, a0, b0) = observations.first().ok_or("No clock samples")?;
     println!("elapsed_s,a_us,b_us,delta_us,ppm");
-    let mut invalid = 0;
     for (t, x, y) in observations.into_iter().skip(1) {
         if let (Some(s), Some(r)) = (elapsed(a0, x, freq[0]), elapsed(b0, y, freq[1])) {
             let d = (s - r) * 1e6;

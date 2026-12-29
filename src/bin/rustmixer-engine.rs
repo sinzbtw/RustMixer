@@ -21,6 +21,7 @@ rustmixer-engine balance PID PORT -1000..1000
 rustmixer-engine route PID PORT ll|rl|lr|rr on|off
 rustmixer-engine tap PID PORT ll|rl|lr|rr pre|post
 With --analyze, --analysis-rate HZ selects the internal rate (8000..192000).
+Use --sync-clocks to follow input 0 in analysis or the render destination in monitoring.
 Repeat --aux at startup for muted internal stereo buses. Bus 0 is main.
 Prefix mixer or a strip command with --bus INDEX to select a destination.
 With --monitor-to, --monitor-bus INDEX selects the sole playback bus (default 0).

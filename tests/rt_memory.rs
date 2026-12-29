@@ -1,5 +1,5 @@
 //! Instrument only the test executable. No allocator hooks in normal builds.
-use rustmixer_lab::mix::Mixer;
+use rustmixer_lab::mix::{ClockMode, Mixer};
 use rustmixer_lab::strip::{Edit, Strip};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -48,7 +48,14 @@ static HEAP: CountHeap = CountHeap;
 
 #[test]
 fn prepared_converters_run_without_heap_traffic() {
-    let mut m = Mixer::with_rates(&[256; 3], 2, &[44100, 47999, 48000], 48000).unwrap();
+    let mut m = Mixer::with_clocks(
+        &[256; 3],
+        2,
+        &[44100, 47999, 48000],
+        48000,
+        ClockMode::FirstInput,
+    )
+    .unwrap();
     let mut out = [0.; 640];
     let mut previous = 0;
     OPERATIONS.with(|slot| {
@@ -124,22 +131,28 @@ fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
 #[test]
 #[ignore = "Requires explicitly selected local loopback endpoints"]
 fn local_wasapi_service_memory() {
-    check_service_memory(1, None);
+    check_service_memory(1, None, false);
 }
 
 #[test]
 #[ignore = "Two selected WASAPI loopbacks with two muted auxiliary sends per input"]
 fn local_aux_service_memory() {
-    check_service_memory(3, None);
+    check_service_memory(3, None, false);
 }
 
 #[test]
 #[ignore = "Two explicitly selected 48 kHz loopbacks analyzed at 44.1 kHz"]
 fn local_converted_service_memory() {
-    check_service_memory(3, Some(44100));
+    check_service_memory(3, Some(44100), false);
 }
 
-fn check_service_memory(buses: usize, analysis: Option<u32>) {
+#[test]
+#[ignore = "Two explicitly selected 48 kHz loopbacks with input 0 as reference"]
+fn local_follow_service_memory() {
+    check_service_memory(3, Some(44100), true);
+}
+
+fn check_service_memory(buses: usize, analysis: Option<u32>, sync_clocks: bool) {
     use rustmixer_lab::{
         control::Control,
         engine::{self, Config},
@@ -154,6 +167,9 @@ fn check_service_memory(buses: usize, analysis: Option<u32>) {
     }
     for _ in 1..buses {
         args.push("--aux".to_string());
+    }
+    if sync_clocks {
+        args.push("--sync-clocks".to_string());
     }
     for var in ["RUSTMIXER_TEST_LOOPBACK_A", "RUSTMIXER_TEST_LOOPBACK_B"] {
         let key =
@@ -180,6 +196,13 @@ fn check_service_memory(buses: usize, analysis: Option<u32>) {
     if let Some(hz) = analysis {
         assert_eq!(stats.rate, hz);
         assert_eq!(stats.converter_delay_frames, 31);
+        if sync_clocks {
+            let reference = control.input_clock(0).unwrap();
+            let follower = control.input_clock(1).unwrap();
+            println!("{reference}\n{follower}");
+            assert!(reference.contains("sync=master") && reference.contains("trim_ppb=0 "));
+            assert!(follower.contains("sync=tracking") && !follower.contains("pairs=0 "));
+        }
         // Two synchronous sources at 48 kHz. Account for the unmatched packet
         // at shutdown. Check the actual output count rather than the requested rate.
         let expected = stats.captured_frames * u64::from(hz) / 96000;

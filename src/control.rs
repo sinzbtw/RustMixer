@@ -121,6 +121,13 @@ impl Control {
         true
     }
 
+    /// Copy published diagnostics only. Port indices belong to the current graph.
+    pub fn input_clock(&self, port: u32) -> Option<String> {
+        self.clocks
+            .get(port as usize)
+            .map(|meter| meter.report(port))
+    }
+
     pub fn report(&self) -> String {
         self.snapshot(false)
     }
@@ -517,9 +524,8 @@ impl Server {
             Some(Request::Mixer) => control.snapshot(true),
             Some(Request::View(bus)) => control.bus_snapshot(bus, true),
             Some(Request::Clock(port)) => control
-                .clocks
-                .get(port as usize)
-                .map_or_else(|| "invalid request".to_owned(), |meter| meter.report(port)),
+                .input_clock(port)
+                .unwrap_or_else(|| "invalid request".to_owned()),
             Some(Request::Send(bus, i, edit)) if control.edit_bus(bus, i, edit) => {
                 control.bus_snapshot(bus, true)
             }
@@ -644,7 +650,8 @@ mod tests {
         let engine = Control::with_buses(&[500, 750], 3).unwrap();
         let before = engine.report();
         assert_eq!(engine.clocks.len(), 2);
-        assert!(engine.clocks[0].report(0).contains("ppm=pending"));
+        assert!(engine.input_clock(0).unwrap().contains("ppm=pending"));
+        assert!(engine.input_clock(u32::MAX).is_none());
         assert_eq!(before, engine.report());
     }
 

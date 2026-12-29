@@ -1,5 +1,6 @@
 pub mod audio;
 mod clock;
+mod clock_sync;
 pub mod control;
 pub mod endpoints;
 pub mod engine;

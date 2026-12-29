@@ -36,6 +36,7 @@ pub struct Config {
     pub buses: usize,
     pub monitor_bus: usize,
     pub analysis_rate: Option<u32>,
+    pub sync_clocks: bool,
 }
 
 fn invalid(reason: &'static str) -> Error {
@@ -51,6 +52,7 @@ impl Config {
         let mut recover = false;
         let mut buses = 1;
         let mut analysis_rate = None;
+        let mut sync_clocks = false;
         let mut monitor_bus = None;
         while let Some(arg) = args.next() {
             match arg {
@@ -76,6 +78,7 @@ impl Config {
                     });
                 }
                 "--analyze" if sink.is_none() => sink = Some(Sink::Meter),
+                "--sync-clocks" if !sync_clocks => sync_clocks = true,
                 "--silence-to" | "--monitor-to" if sink.is_none() => {
                     let key = args.next().ok_or("Missing output")?.to_owned();
                     sink = Some(if arg == "--silence-to" {
@@ -97,8 +100,8 @@ impl Config {
                     let seconds = args
                         .next()
                         .and_then(|s| s.parse::<u64>().ok())
-                        .filter(|v| (1..=86400).contains(v))
-                        .ok_or("Duration must be 1..86400 seconds")?;
+                        .filter(|v| (1..=259200).contains(v))
+                        .ok_or("Duration must be 1..259200 seconds")?;
                     duration = Some(Duration::from_secs(seconds));
                 }
                 _ => return Err("Unexpected argument or duplicate destination"),
@@ -120,6 +123,11 @@ impl Config {
         if buses > 1 && inputs.is_empty() {
             return Err("Auxiliary sends require capture or loopback inputs.");
         }
+        if sync_clocks && (inputs.is_empty() || (matches!(sink, Sink::Meter) && inputs.len() < 2)) {
+            return Err(
+                "Clock sync requires two analysis inputs or an explicit monitor destination",
+            );
+        }
         if inputs.len() > 64usize - usize::from(!matches!(sink, Sink::Meter)) {
             return Err(
                 "This stream group exceeds WaitForMultipleObjects. Partition the hardware clocks.",
@@ -131,6 +139,7 @@ impl Config {
             recover,
             buses,
             analysis_rate,
+            sync_clocks,
             monitor_bus: monitor_bus.unwrap_or(0),
             duration: duration.ok_or("Supply --seconds N")?,
         })
@@ -199,6 +208,7 @@ struct Group {
     output: Option<Binding>,
     monitor_bus: usize,
     analysis_rate: Option<u32>,
+    sync_clocks: bool,
     deadline: Instant,
 }
 
@@ -225,6 +235,7 @@ impl Group {
             output,
             monitor_bus: config.monitor_bus,
             analysis_rate: config.analysis_rate,
+            sync_clocks: config.sync_clocks,
             deadline: Instant::now() + config.duration,
         })
     }
@@ -410,11 +421,35 @@ impl Session {
                 clock: crate::clock::Tracker::default(),
             });
         }
+        use crate::mix::ClockMode;
+        let mode = if !group.sync_clocks {
+            ClockMode::Fixed
+        } else if output.is_some() {
+            ClockMode::Playback
+        } else {
+            ClockMode::FirstInput
+        };
+        let playback_clock = if mode == ClockMode::Playback {
+            Some(
+                output
+                    .as_ref()
+                    .ok_or_else(|| invalid("Missing render clock"))?
+                    .timebase()?,
+            )
+        } else {
+            None
+        };
+        if group.sync_clocks {
+            for (i, source) in sources.iter_mut().enumerate() {
+                source.clock.servo =
+                    crate::clock_sync::Servo::start(mode == ClockMode::FirstInput && i == 0);
+            }
+        }
         let mut mix = if sources.is_empty() {
             None
         } else {
             Some(
-                Mixer::with_rates(&capacity, control.bus_peaks.len(), &rates, stats.rate)
+                Mixer::with_clocks(&capacity, control.bus_peaks.len(), &rates, stats.rate, mode)
                     .map_err(|_| invalid("Invalid stereo plan"))?,
             )
         };
@@ -472,6 +507,7 @@ impl Session {
                             if gap {
                                 stats.gaps += 1;
                                 mixer.discontinuity(i);
+                                source.clock.servo.reset();
                             }
                             let bad_time =
                                 packet.flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
@@ -513,6 +549,14 @@ impl Session {
                 }
             }
             if let Some(mixer) = &mut mix {
+                let update_clocks = group.sync_clocks && frames != 0;
+                let master = if !update_clocks {
+                    None
+                } else if let Some(timer) = &playback_clock {
+                    timer.sample()?
+                } else {
+                    sources[0].clock.point(rates[0])
+                };
                 while frames > 0 {
                     let n = frames.min(largest);
                     let dst = &mut scratch[..2 * n];
@@ -532,6 +576,20 @@ impl Session {
                     }
                     stats.produced_frames += n as u64;
                     frames -= n;
+                }
+                if update_clocks {
+                    let remaining = if mode == ClockMode::FirstInput {
+                        mixer.queued(0)
+                    } else {
+                        0
+                    };
+                    for (i, source) in sources.iter_mut().enumerate() {
+                        let point = source.clock.point(rates[i]);
+                        let error = mixer.queued(i) as i64 - remaining as i64;
+                        let correction =
+                            source.clock.servo.update(point, master, error, stats.rate);
+                        mixer.steer(i, correction);
+                    }
                 }
                 for (i, (source, meter)) in sources.iter().zip(&control.clocks).enumerate() {
                     meter.publish(&source.clock, mixer.queued(i));
@@ -597,6 +655,37 @@ mod tests {
         assert!(!saved.matches(false, "explicit-id"));
         assert!(!saved.matches(true, "OTHER-id"));
         let args = "--loopback left 600 --analyze --seconds 5";
+        for seconds in [3600, 86400, 259200] {
+            assert_eq!(
+                parse(&format!(
+                    "--loopback left 500 --analyze --seconds {seconds}"
+                ))
+                .unwrap()
+                .duration
+                .as_secs(),
+                seconds
+            );
+        }
+        assert!(parse("--loopback left 500 --analyze --seconds 259201").is_err());
+        assert!(!parse(args).unwrap().sync_clocks);
+        assert!(parse(&format!("{args} --sync-clocks")).is_err());
+        assert!(
+            parse(&format!("{args} --sync-clocks --loopback right 200"))
+                .unwrap()
+                .sync_clocks
+        );
+        assert!(
+            parse(&format!(
+                "{args} --loopback right 200 --sync-clocks --sync-clocks"
+            ))
+            .is_err()
+        );
+        assert!(parse("--seconds 5 --silence-to nowhere --sync-clocks").is_err());
+        assert!(
+            parse("--seconds 5 --capture source 500 --monitor-to output --sync-clocks")
+                .unwrap()
+                .sync_clocks
+        );
         assert_eq!(parse(args).unwrap().analysis_rate, None);
         assert_eq!(
             parse(&format!("{args} --analysis-rate 44100"))

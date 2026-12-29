@@ -2,6 +2,9 @@
 //! One paired timestamp belongs to the first frame of each shared-mode packet.
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::SeqCst};
 
+use crate::clock_sync::{Point, Servo, State};
+use std::sync::atomic::AtomicI32;
+
 const SECOND: u64 = 10_000_000;
 const WINDOW: u64 = 2 * SECOND;
 const MAX_SPAN: u64 = 12 * SECOND;
@@ -10,6 +13,8 @@ const MAX_SPAN: u64 = 12 * SECOND;
 pub(crate) struct Tracker {
     anchor: Option<(u64, u64)>,
     previous: u64,
+    newest: Option<Point>,
+    pub(crate) servo: Servo,
     expected: Option<u64>,
     peak: usize,
     window: (u64, u64),
@@ -23,6 +28,7 @@ impl Tracker {
         self.anchor = None;
         self.window = (0, 0);
         self.resets += 1;
+        self.newest = None;
     }
 
     pub(crate) fn observe(
@@ -39,6 +45,7 @@ impl Tracker {
         self.expected = position.checked_add(u64::from(frames));
         if bad_time || stamp == 0 || self.expected.is_none() {
             self.rejected += 1;
+            self.newest = None;
             // A missing time does not make continuous audio discontinuous.
             return;
         }
@@ -52,9 +59,22 @@ impl Tracker {
             }
         }
         self.previous = stamp;
+        self.newest = Some(Point {
+            position,
+            tick: stamp,
+            frequency: 0,
+            epoch: self.resets,
+        });
         if self.anchor.is_none() {
             self.anchor = Some((position, stamp));
         }
+    }
+
+    pub(crate) fn point(&self, rate: u32) -> Option<Point> {
+        self.newest.map(|point| Point {
+            frequency: rate.into(),
+            ..point
+        })
     }
 
     pub(crate) fn before_render(&mut self, queued: usize) {
@@ -76,6 +96,17 @@ pub(crate) struct Meter {
     peak: AtomicU64,
     queued: AtomicU64,
     capacity: AtomicU64,
+    mode: AtomicU32,
+    delta: AtomicI32,
+    trim: AtomicI32,
+    pairs: AtomicU64,
+    src_frames: AtomicU64,
+    src_ticks: AtomicU64,
+    master_delta: AtomicU64,
+    master_hz: AtomicU64,
+    master_ticks: AtomicU64,
+    start_skew: AtomicI32,
+    end_skew: AtomicI32,
 }
 
 impl Meter {
@@ -95,6 +126,17 @@ impl Meter {
         self.resets.store(0, SeqCst);
         self.peak.store(0, SeqCst);
         self.queued.store(0, SeqCst);
+        self.mode.store(0, SeqCst);
+        self.delta.store(0, SeqCst);
+        self.trim.store(0, SeqCst);
+        self.pairs.store(0, SeqCst);
+        self.src_frames.store(0, SeqCst);
+        self.src_ticks.store(0, SeqCst);
+        self.master_delta.store(0, SeqCst);
+        self.master_hz.store(0, SeqCst);
+        self.master_ticks.store(0, SeqCst);
+        self.start_skew.store(0, SeqCst);
+        self.end_skew.store(0, SeqCst);
         self.version.fetch_add(1, SeqCst);
     }
 
@@ -107,6 +149,18 @@ impl Meter {
         self.resets.store(tracker.resets, SeqCst);
         self.peak.store(tracker.peak as u64, SeqCst);
         self.queued.store(queued as u64, SeqCst);
+        let follow = tracker.servo.reading;
+        self.mode.store(follow.state as u32, SeqCst);
+        self.delta.store(follow.delta, SeqCst);
+        self.trim.store(follow.trim, SeqCst);
+        self.pairs.store(follow.windows, SeqCst);
+        self.src_frames.store(follow.src_frames, SeqCst);
+        self.src_ticks.store(follow.src_ticks, SeqCst);
+        self.master_delta.store(follow.master_delta, SeqCst);
+        self.master_hz.store(follow.master_hz, SeqCst);
+        self.master_ticks.store(follow.master_ticks, SeqCst);
+        self.start_skew.store(follow.start_skew, SeqCst);
+        self.end_skew.store(follow.end_skew, SeqCst);
         self.version.fetch_add(1, SeqCst);
     }
 
@@ -127,6 +181,17 @@ impl Meter {
             let peak = self.peak.load(SeqCst);
             let queued = self.queued.load(SeqCst);
             let capacity = self.capacity.load(SeqCst);
+            let sync = State::from_wire(self.mode.load(SeqCst)).label();
+            let delta = self.delta.load(SeqCst);
+            let trim = self.trim.load(SeqCst);
+            let pairs = self.pairs.load(SeqCst);
+            let src_frames = self.src_frames.load(SeqCst);
+            let src_ticks = self.src_ticks.load(SeqCst);
+            let master_delta = self.master_delta.load(SeqCst);
+            let master_hz = self.master_hz.load(SeqCst);
+            let master_ticks = self.master_ticks.load(SeqCst);
+            let start_skew = self.start_skew.load(SeqCst);
+            let end_skew = self.end_skew.load(SeqCst);
             if self.version.load(SeqCst) != first {
                 continue;
             }
@@ -138,7 +203,7 @@ impl Meter {
                 "pending".to_string()
             };
             return format!(
-                "input={port} rate={rate} mix={graph} frames={frames} ticks_100ns={ticks} ppm={ppm} windows={windows} rejected={rejected} resets={resets} queued={queued} high={peak} capacity={capacity}"
+                "input={port} rate={rate} mix={graph} frames={frames} ticks_100ns={ticks} ppm={ppm} windows={windows} rejected={rejected} resets={resets} sync={sync} relative_ppb={delta} trim_ppb={trim} pairs={pairs} src_frames={src_frames} src_ticks={src_ticks} master_delta={master_delta} master_hz={master_hz} master_ticks={master_ticks} start_skew={start_skew} end_skew={end_skew} queued={queued} high={peak} capacity={capacity}"
             );
         }
         "clock busy".to_owned()
@@ -161,8 +226,26 @@ mod tests {
             clock.observe(881 + u64::from(frames), start + WINDOW, 240, false, false);
             clock.before_render(441);
             clock.before_render(128);
+            clock.servo = Servo::start(false);
+            for n in 0..=200_u64 {
+                let stamp = 1001 + n * 100000;
+                let src = Point {
+                    position: n * 480,
+                    tick: stamp,
+                    frequency: 48000,
+                    epoch: 0,
+                };
+                let reference = Point {
+                    frequency: 384000,
+                    position: n * 480 * 8,
+                    ..src
+                };
+                clock.servo.update(Some(src), Some(reference), 0, 48000);
+            }
             meter.publish(&clock, 11);
             let wire = meter.report(3);
+            assert!(wire.contains("sync=tracking relative_ppb=0 trim_ppb=0 pairs=1 "));
+            assert!(wire.contains("src_frames=96000 src_ticks=20000000 master_delta=768000 master_hz=384000 master_ticks=20000000 start_skew=0 end_skew=0 "));
             assert!(wire.contains(&format!("ppm={expected} windows=1 rejected=1 resets=0")));
             assert!(wire.contains("queued=11 high=441 capacity=1024"));
             clock.observe(0, start + WINDOW + 50000, 480, false, false);

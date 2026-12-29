@@ -5,6 +5,8 @@ use std::f64::consts::PI;
 type Frame = [f32; 2];
 const SUPPORT: u64 = 32;
 const PHASE_LIMIT: u64 = 256;
+const BILLION: u64 = 1_000_000_000;
+pub(crate) const LIMIT_PPB: i32 = 1_000_000;
 
 pub(crate) fn supported(rate: u32) -> bool {
     (8_000..=192_000).contains(&rate)
@@ -39,8 +41,17 @@ pub(crate) enum Converter {
 
 impl Converter {
     pub(crate) fn prepare(source: u32, target: u32, delay: usize) -> Self {
-        if source != target {
-            return Self::Filter(Polyphase::prepare(source.into(), target.into(), delay));
+        Self::lane(source, target, delay, false)
+    }
+
+    pub(crate) fn lane(source: u32, target: u32, delay: usize, adjustable: bool) -> Self {
+        if source != target || adjustable {
+            return Self::Filter(Polyphase::prepare(
+                source.into(),
+                target.into(),
+                delay,
+                adjustable,
+            ));
         }
         if delay == 0 {
             Self::Direct
@@ -66,6 +77,15 @@ impl Converter {
         }
     }
 
+    /// A faster source emits fewer graph frames. Keep history and residual phase
+    /// intact: changing the numerator never jumps the source timeline.
+    pub(crate) fn steer(&mut self, ppb: i32) {
+        if let Self::Filter(filter) = self {
+            filter.step = filter.nominal
+                * (BILLION as i64 - i64::from(ppb.clamp(-LIMIT_PPB, LIMIT_PPB))) as u64;
+        }
+    }
+
     pub(crate) fn reset(&mut self) {
         match self {
             Self::Direct => {}
@@ -77,6 +97,7 @@ impl Converter {
                 filter.history.fill([0.; 2]);
                 filter.index = 0;
                 filter.phase = 0;
+                filter.step = filter.nominal * BILLION;
             }
         }
     }
@@ -84,7 +105,8 @@ impl Converter {
 
 pub(crate) struct Polyphase {
     source: u64,
-    target: u64,
+    nominal: u64,
+    step: u64,
     phase: u64,
     rows: u64,
     taps: usize,
@@ -101,10 +123,14 @@ fn gcd(mut a: u64, mut b: u64) -> u64 {
 }
 
 impl Polyphase {
-    fn prepare(source: u64, target: u64, delay: usize) -> Self {
+    fn prepare(source: u64, target: u64, delay: usize, adjustable: bool) -> Self {
         // Short rational cycles get an exact row per phase. Other ratios
         // interpolate adjacent rows, including a guard row for phase one.
-        let rows = (target / gcd(source, target)).min(PHASE_LIMIT);
+        let rows = if adjustable {
+            PHASE_LIMIT
+        } else {
+            (target / gcd(source, target)).min(PHASE_LIMIT)
+        };
         let span = (delay as u64 + 1) * source;
         let taps = 2 * span.div_ceil(target) as usize;
         let half = span as f64 / target as f64;
@@ -130,8 +156,9 @@ impl Polyphase {
             }
         }
         Self {
-            source,
-            target,
+            source: source * BILLION,
+            nominal: target,
+            step: target * BILLION,
             rows,
             taps,
             kernel,
@@ -149,12 +176,14 @@ impl Polyphase {
         self.index -= 1;
         self.history[self.index] = input;
         self.history[self.index + self.taps] = input;
-        self.phase += self.target;
+        // source, step <= 192000 * 1.001e9. Multiplication by 256 rows
+        // stays below 2^56. After subtracting source, the residue is < step.
+        self.phase += self.step;
         while self.phase >= self.source {
             self.phase -= self.source;
             let scaled = self.phase * self.rows;
-            let offset = (scaled / self.target) as usize * self.taps;
-            let frac = scaled % self.target;
+            let offset = (scaled / self.step) as usize * self.taps;
+            let frac = scaled % self.step;
             let samples = &self.history[self.index..self.index + self.taps];
             let row = &self.kernel[offset..offset + self.taps];
             let mut pair = [0.; 2];
@@ -164,7 +193,7 @@ impl Polyphase {
                     pair[1] += r * w;
                 }
             } else {
-                let mix = frac as f32 / self.target as f32;
+                let mix = frac as f32 / self.step as f32;
                 let next = &self.kernel[offset + self.taps..offset + 2 * self.taps];
                 for ((&[l, r], &a), &b) in samples.iter().zip(row).zip(next) {
                     let w = a + mix * (b - a);
@@ -180,6 +209,44 @@ impl Polyphase {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changing_ratio_keeps_phase_history_and_frame_count() {
+        for (src, dst) in [
+            (48000, 48000),
+            (44100, 48000),
+            (48000, 44100),
+            (192000, 8000),
+            (8000, 192000),
+        ] {
+            let delay = common_delay(&[src, dst], dst).unwrap().max(31);
+            let mut cv = Converter::lane(src, dst, delay, true);
+            let mut ticks = 0_u64;
+            let mut count = 0_u64;
+            for i in 0..10000 {
+                let trim = (i % 201 - 100) * 11000;
+                cv.steer(trim);
+                ticks += u64::from(dst)
+                    * (BILLION as i64 - i64::from(trim.clamp(-LIMIT_PPB, LIMIT_PPB))) as u64;
+                cv.push([0.125, -0.25], |pair| {
+                    if count > delay as u64 * 2 + 64 {
+                        assert!((pair[0] - 0.125).abs() < 0.000005);
+                        assert_eq!(pair[0] * -2., pair[1]);
+                    }
+                    count += 1;
+                });
+                assert_eq!(count, ticks / (u64::from(src) * BILLION));
+            }
+            cv.reset();
+            if let Converter::Filter(f) = cv {
+                assert_eq!(f.phase, 0);
+                assert_eq!(f.step, u64::from(dst) * BILLION);
+                assert!(f.history.iter().all(|pair| *pair == [0.; 2]));
+            } else {
+                panic!("Expected an adjustable lane");
+            }
+        }
+    }
 
     #[test]
     fn exact_counts_across_packet_tails_and_fractional_phases() {

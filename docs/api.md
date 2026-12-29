@@ -51,6 +51,11 @@ Request 18 uses the original header and three words `18 / port / 0`. Run `rustmi
 | input, rate, mix | Port, native Hz and graph Hz. Zero rates mean unavailable |
 | frames, ticks_100ns, ppm | Latest completed interval in source frames, paired counter ticks and signed parts per million relative to nominal. Pending estimates return zero deltas and `ppm=pending` |
 | windows, rejected, resets | Completed estimates, unusable time pairs and clock rebases in this stream group |
+| sync | `fixed`, `master`, `waiting`, `tracking`, `limited`, `hold`. A follower at its correction limit reports `limited` |
+| relative_ppb, trim_ppb, pairs | Latest relative rate error and applied correction in parts per billion, then number of valid paired intervals |
+| src_frames, src_ticks | Native source frames and elapsed QPC ticks in the latest paired interval |
+| master_delta, master_hz, master_ticks | Reference position change, units per second and elapsed QPC ticks |
+| start_skew, end_skew | Source time minus reference time at each edge. All QPC and skew fields use 100 ns units |
 | queued, high, capacity | Residual queue after service, pre-render high water and bounded capacity, all in graph frames |
 
 The control server reads one bounded snapshot per lane. Separate requests sample independent intervals. Compare the [clock evidence](rate-conversion.md#input-clock-observations) with the engine's loss counters.

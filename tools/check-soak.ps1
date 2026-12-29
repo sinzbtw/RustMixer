@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string[]]$Report,
-    [Parameter(Mandatory)][ValidateRange(10,86400)][int]$Seconds,
+    [Parameter(Mandatory)][ValidateRange(10,259200)][int]$Seconds,
     [Parameter(Mandatory)][long]$Previous
 )
 $ErrorActionPreference='Stop'

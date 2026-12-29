@@ -14,6 +14,7 @@ foreach($bad in @(
 $global:LASTEXITCODE=0
 
 # Synthetic counters only. Exercise the offline gate without touching audio devices.
+& "$PSScriptRoot/test-clock-sample.ps1"
 $check=Join-Path $PSScriptRoot 'check-soak.ps1'
 $headline='elapsed_ms=10000 frames=480000 peak=0 xruns=0 discontinuities=0 revision=0'
 $stats='Stats { produced_frames: 480000, gaps: 0, timeouts: 0, empty: 0, missed: 0, dropped: 0, non_finite: 0, clipped: 0, cost_max_us: 600, cost_p99_us: 500, work_events: 1000, rate: 48000, period_us: 1000, reopen_attempts: 0, service_over_period: 0 }'
