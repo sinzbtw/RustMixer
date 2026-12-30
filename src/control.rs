@@ -7,6 +7,7 @@ use std::{
         AtomicBool, AtomicU32, AtomicU64,
         Ordering::{Acquire, Relaxed, Release, SeqCst},
     },
+    sync::{Arc, Mutex},
     thread::sleep,
     time::{Duration, Instant},
 };
@@ -29,10 +30,152 @@ pub struct Control {
     // Even generations identify complete updates. Only the IPC server writes.
     sequence: AtomicU64,
     pub(crate) patch: crate::patch::Patchbay,
-    levels: Box<[AtomicU32]>,
-    pub(crate) bus_peaks: Box<[AtomicU32]>,
+    board: Mutex<Arc<Board>>,
+    monitor: AtomicU32,
     pub(crate) input_peaks: Box<[AtomicU32]>,
     pub(crate) clocks: Box<[crate::clock::Meter]>,
+}
+
+/// Published targets and meters for a single immutable mapping of IDs to rows.
+/// The controller owns one handle. The worker only exchanges prebuilt handles.
+struct Board {
+    ids: Vec<u32>,
+    next: u32,
+    width: usize,
+    levels: Box<[AtomicU32]>,
+    peaks: Box<[AtomicU32]>,
+}
+
+impl Board {
+    fn slot(&self, id: u32) -> Option<usize> {
+        self.ids.binary_search(&id).ok()
+    }
+
+    fn bus(&self, id: u32) -> Option<&[AtomicU32]> {
+        let start = self.slot(id)? * self.width;
+        Some(&self.levels[start..start + self.width])
+    }
+
+    fn master(&self, id: u32) -> Option<&AtomicU32> {
+        self.levels
+            .get(self.ids.len() * self.width + self.slot(id)?)
+    }
+
+    fn navigation(&self, dest: u32, source: Option<u32>) -> [i32; 5] {
+        let near = |id: u32, skip: Option<u32>| {
+            let i = self.slot(id).unwrap();
+            let prev = self.ids[..i].iter().rev().find(|&&v| Some(v) != skip);
+            let next = self.ids[i + 1..].iter().find(|&&v| Some(v) != skip);
+            (
+                prev.map_or(-1, |&v| v as i32),
+                next.map_or(-1, |&v| v as i32),
+            )
+        };
+        let (prev, next) = near(dest, None);
+        let first = if dest == 0 { self.ids[1] } else { 0 };
+        let (back, ahead) = near(source.unwrap_or(first), Some(dest));
+        [prev, next, back, ahead, first as i32]
+    }
+
+    fn resized(&self, remove: Option<u32>) -> Option<Arc<Self>> {
+        let mut ids = self.ids.clone();
+        let mut next = self.next;
+        if let Some(bus) = remove {
+            ids.remove(self.slot(bus)?);
+        } else {
+            if next >= i32::MAX as u32 {
+                return None;
+            }
+            ids.push(next);
+            next += 1;
+        }
+        let mut levels = Vec::new();
+        levels
+            .try_reserve_exact(ids.len().checked_mul(self.width + 1)?)
+            .ok()?;
+        for &id in &ids {
+            if let Some(row) = self.bus(id) {
+                levels.extend(row.iter().map(|v| AtomicU32::new(v.load(SeqCst))));
+            } else {
+                let muted = Strip::new(1000)?.edit(Edit::Mute(true))?.word();
+                levels.extend((0..self.width).map(|_| AtomicU32::new(muted)));
+            }
+        }
+        levels.extend(
+            ids.iter()
+                .map(|&id| AtomicU32::new(self.master(id).map_or(1000, |v| v.load(SeqCst)))),
+        );
+        let peaks = ids.iter().map(|_| AtomicU32::new(0)).collect();
+        Some(Arc::new(Self {
+            ids,
+            next,
+            width: self.width,
+            levels: levels.into(),
+            peaks,
+        }))
+    }
+}
+
+pub(crate) struct Live {
+    board: Arc<Board>,
+    targets: Vec<u32>,
+    pub monitor: usize,
+}
+
+impl Live {
+    fn new(board: &Arc<Board>, monitor: u32) -> Option<Self> {
+        Some(Self {
+            monitor: board.slot(monitor)?,
+            targets: board.levels.iter().map(|v| v.load(SeqCst)).collect(),
+            board: board.clone(),
+        })
+    }
+
+    pub fn peaks(&self) -> &[AtomicU32] {
+        &self.board.peaks
+    }
+
+    pub fn update(
+        &mut self,
+        control: &Control,
+        mixer: &mut crate::mix::Mixer,
+        applied: Option<u64>,
+        ramp: usize,
+    ) -> Result<Option<u64>> {
+        let Some(mut version) = control.copy_levels(&self.board, applied, &mut self.targets) else {
+            if let Some(current) = applied {
+                control.patch.apply(&mut mixer.routing, current, ramp);
+            }
+            return Ok(applied);
+        };
+        if let Some((ticket, change)) = control.patch.apply(&mut mixer.routing, version, ramp) {
+            // Edits accepted after staging belong to the new bank. Read those on
+            // the next pass instead of claiming them against the previous layout.
+            version = ticket;
+            mixer
+                .rows
+                .install(&mut change.rows, &change.from, self.board.width);
+            std::mem::swap(self, &mut change.prepared);
+        }
+        mixer
+            .apply_mix(&self.targets, ramp)
+            .map_err(|_| ErrorKind::InvalidData)?;
+        control.applied.store(version as u32, Release);
+        Ok(Some(version))
+    }
+}
+
+/// Both old and new storage remain owned until the controller reclaims a retired plan.
+pub(crate) struct Resize {
+    prepared: Live,
+    from: Vec<Option<usize>>,
+    rows: crate::mix::Rows,
+}
+
+impl Resize {
+    pub fn buses(&self) -> usize {
+        self.from.len()
+    }
 }
 
 impl Control {
@@ -41,7 +184,11 @@ impl Control {
     }
 
     pub fn with_buses(gains: &[u32], buses: usize) -> Result<Self> {
-        if buses == 0 || (buses > 1 && gains.is_empty()) || gains.iter().any(|&g| g > 1000) {
+        if buses > i32::MAX as usize
+            || buses == 0
+            || (buses > 1 && gains.is_empty())
+            || gains.iter().any(|&g| g > 1000)
+        {
             return Err(ErrorKind::InvalidInput.into());
         }
         let count = gains
@@ -73,8 +220,14 @@ impl Control {
             applied: 0.into(),
             sequence: 0.into(),
             patch: Default::default(),
-            levels: levels.into_boxed_slice(),
-            bus_peaks: (0..buses).map(|_| AtomicU32::new(0)).collect(),
+            board: Mutex::new(Arc::new(Board {
+                ids: (0..buses as u32).collect(),
+                next: buses as u32,
+                width: gains.len(),
+                levels: levels.into_boxed_slice(),
+                peaks: (0..buses).map(|_| AtomicU32::new(0)).collect(),
+            })),
+            monitor: AtomicU32::new(u32::MAX),
             input_peaks: gains.iter().map(|_| AtomicU32::new(0)).collect(),
             clocks: gains
                 .iter()
@@ -82,34 +235,94 @@ impl Control {
                 .collect(),
         })
     }
-
-    fn bus(&self, bus: u32) -> Option<&[AtomicU32]> {
-        self.bus_peaks.get(bus as usize)?;
-        let width = self.input_peaks.len();
-        let start = bus as usize * width;
-        Some(&self.levels[start..start + width])
+    pub(crate) fn bind_monitor(&self, id: usize) -> bool {
+        let board = self.board.lock().unwrap();
+        let Ok(id) = u32::try_from(id) else {
+            return false;
+        };
+        if board.slot(id).is_none() {
+            return false;
+        }
+        self.monitor.store(id, SeqCst);
+        true
     }
 
-    fn master(&self, bus: u32) -> Option<&AtomicU32> {
-        self.bus_peaks.get(bus as usize)?;
-        let first = self.levels.len() - self.bus_peaks.len();
-        self.levels.get(first + bus as usize)
+    pub(crate) fn clear_peaks(&self) {
+        for meter in self
+            .input_peaks
+            .iter()
+            .chain(self.board.lock().unwrap().peaks.iter())
+        {
+            meter.store(0, Relaxed);
+        }
     }
 
-    pub(crate) fn level_count(&self) -> usize {
-        self.levels.len()
+    /// Lock the controller only before starting the stream, including recovery.
+    pub(crate) fn prepare(
+        &self,
+        build: impl FnOnce(usize) -> Result<crate::mix::Mixer>,
+    ) -> Result<(crate::mix::Mixer, Live)> {
+        let board = self.board.lock().unwrap();
+        let count = board.ids.len();
+        let mut mixer = build(count)?;
+        self.patch
+            .restore(count, &mut mixer.routing)
+            .map_err(|_| ErrorKind::InvalidData)?;
+        let state = Live::new(&board, self.monitor.load(SeqCst)).ok_or(ErrorKind::InvalidInput)?;
+        Ok((mixer, state))
+    }
+
+    fn resize(&self, remove: Option<u32>) -> String {
+        let mut board = self.board.lock().unwrap();
+        let monitor = self.monitor.load(SeqCst);
+        if board.width == 0 || remove == Some(0) || remove == Some(monitor) || monitor == u32::MAX {
+            return "invalid request".into();
+        }
+        let Some(next) = board.resized(remove) else {
+            return "invalid request".into();
+        };
+        let Ok(rows) = crate::mix::Rows::prepare(board.width, next.ids.len()) else {
+            return "invalid request".into();
+        };
+        let change = Resize {
+            prepared: Live::new(&next, monitor).unwrap(),
+            from: next.ids.iter().map(|&id| board.slot(id)).collect(),
+            rows,
+        };
+        let removed = remove.and_then(|id| board.slot(id));
+        if let Err(error) = self.patch.resize(change, removed, &self.sequence) {
+            return match error {
+                crate::patch::Rejected::Busy => "routing transition",
+                _ => "invalid request",
+            }
+            .into();
+        }
+        let selected = if remove.is_some() { 0 } else { board.next };
+        *board = next;
+        drop(board);
+        self.bus_snapshot(selected, true)
+    }
+
+    #[cfg(test)]
+    fn level_count(&self) -> usize {
+        self.board.lock().unwrap().levels.len()
+    }
+
+    #[cfg(test)]
+    fn pending_levels(&self, applied: Option<u64>, scratch: &mut [u32]) -> Option<u64> {
+        self.copy_levels(&self.board.lock().unwrap(), applied, scratch)
     }
 
     /// One bounded pass on the audio thread. Ignore scratch on None.
     /// All sequence and level operations use the same total order. A write
     /// overlapping the copy leaves an odd or changed sequence at validation.
-    pub(crate) fn pending_levels(&self, applied: Option<u64>, scratch: &mut [u32]) -> Option<u64> {
+    fn copy_levels(&self, board: &Board, applied: Option<u64>, scratch: &mut [u32]) -> Option<u64> {
         let start = self.sequence.load(SeqCst);
         let revision = start / 2;
-        if start & 1 != 0 || applied == Some(revision) || scratch.len() != self.levels.len() {
+        if start & 1 != 0 || applied == Some(revision) || scratch.len() != board.levels.len() {
             return None;
         }
-        for (gain, value) in scratch.iter_mut().zip(&self.levels) {
+        for (gain, value) in scratch.iter_mut().zip(&board.levels) {
             *gain = value.load(SeqCst);
         }
         (self.sequence.load(SeqCst) == start).then_some(revision)
@@ -124,7 +337,8 @@ impl Control {
     }
 
     fn edit_bus(&self, bus: u32, port: u32, command: Edit) -> bool {
-        let Some(value) = self.bus(bus).and_then(|row| row.get(port as usize)) else {
+        let board = self.board.lock().unwrap();
+        let Some(value) = board.bus(bus).and_then(|row| row.get(port as usize)) else {
             return false;
         };
         self.publish(value, command)
@@ -134,7 +348,10 @@ impl Control {
         if self.input_peaks.is_empty() || !matches!(command, Edit::Fader(_) | Edit::Mute(_)) {
             return false;
         }
-        self.master(bus)
+        self.board
+            .lock()
+            .unwrap()
+            .master(bus)
             .is_some_and(|value| self.publish(value, command))
     }
 
@@ -166,9 +383,12 @@ impl Control {
     // Inspect a single crosspoint so the fixed wire bound never limits the bus count.
     fn feed(&self, dest: u32, source: u32, desired: Option<bool>) -> String {
         use crate::patch::Rejected;
-        let count = self.bus_peaks.len();
-        let (src, dst) = (source as usize, dest as usize);
-        if src >= count || dst >= count || self.input_peaks.is_empty() {
+        let board = self.board.lock().unwrap();
+        let count = board.ids.len();
+        let (Some(src), Some(dst)) = (board.slot(source), board.slot(dest)) else {
+            return "invalid request".into();
+        };
+        if self.input_peaks.is_empty() {
             return "invalid request".into();
         }
         if let Some(on) = desired {
@@ -180,11 +400,20 @@ impl Control {
             }
         }
         let flag = u8::from(self.patch.connected(src, dst));
-        format!("feed={source}:{flag} {}", self.bus_snapshot(dest, true))
+        drop(board);
+        format!(
+            "feed={source}:{flag} {}",
+            self.describe(dest, true, Some(source))
+        )
     }
 
     fn bus_snapshot(&self, bus: u32, extended: bool) -> String {
-        let Some(row) = self.bus(bus) else {
+        self.describe(bus, extended, None)
+    }
+
+    fn describe(&self, bus: u32, extended: bool, source: Option<u32>) -> String {
+        let board = self.board.lock().unwrap();
+        let Some(row) = board.bus(bus) else {
             return "invalid request".to_owned();
         };
         // Only the IPC writer or the controller after worker shutdown formats replies.
@@ -209,7 +438,7 @@ impl Control {
             f32::from_bits(if bus == 0 {
                 self.peak.load(Relaxed)
             } else {
-                self.bus_peaks[bus as usize].load(Relaxed)
+                board.peaks[board.slot(bus).unwrap()].load(Relaxed)
             }),
             self.xruns.load(Relaxed),
             self.gaps.load(Relaxed),
@@ -219,10 +448,19 @@ impl Control {
         );
         if extended {
             use std::fmt::Write;
-            if self.bus_peaks.len() > 1 {
-                write!(reply, " bus={bus} buses={}", self.bus_peaks.len()).unwrap();
+            if board.ids.len() > 1 {
+                write!(reply, " bus={bus} buses={}", board.ids.len()).unwrap();
+                if board.ids.last().copied() != Some(board.ids.len() as u32 - 1) {
+                    let around = board.navigation(bus, source);
+                    write!(
+                        reply,
+                        " nav={}:{}:{}:{}:{}",
+                        around[0], around[1], around[2], around[3], around[4]
+                    )
+                    .unwrap();
+                }
             }
-            let master = self.master(bus).unwrap().load(SeqCst);
+            let master = board.master(bus).unwrap().load(SeqCst);
             if master != 1000 {
                 write!(reply, " master={master}").unwrap();
             }
@@ -254,6 +492,8 @@ pub struct Snapshot {
     pub gains: Vec<u32>,
     pub bus: u32,
     pub buses: u32,
+    /// Previous/next destination, previous/next source and first eligible source.
+    pub navigation: [i32; 5],
     pub master: Strip,
     pub feed: Option<(u32, bool)>,
     pub strips: Vec<Strip>,
@@ -291,20 +531,84 @@ impl Snapshot {
             None => (wire, Strip::new(1000).unwrap()),
             _ => return Err(fail()),
         };
+        let (wire, sparse) = match wire.split_once(" nav=") {
+            Some((base, raw)) if base.contains(" bus=") => {
+                let items: Vec<_> = raw
+                    .split(':')
+                    .map(str::parse::<i32>)
+                    .collect::<std::result::Result<_, _>>()
+                    .map_err(|_| fail())?;
+                let nav: [i32; 5] = items.try_into().map_err(|_| fail())?;
+                if nav.iter().any(|&v| v < -1) || nav[4] < 0 {
+                    return Err(fail());
+                }
+                (base, Some(nav))
+            }
+            None => (wire, None),
+            _ => return Err(fail()),
+        };
         let (wire, bus, buses) = if let Some((base, info)) = wire.split_once(" bus=") {
             let (index, count) = info.split_once(" buses=").ok_or_else(fail)?;
             let index = index.parse::<u32>().map_err(|_| fail())?;
             let count = count.parse::<u32>().map_err(|_| fail())?;
-            if index >= count || count > i32::MAX as u32 || details.is_none() {
+            if count == 0
+                || index >= i32::MAX as u32
+                || (sparse.is_none() && index >= count)
+                || count > i32::MAX as u32
+                || details.is_none()
+            {
                 return Err(fail());
             }
             (base, index, count)
         } else {
             (wire, 0, 1)
         };
-        if feed.is_some_and(|(src, on)| src >= buses || (src == bus && on) || details.is_none()) {
+        if feed.is_some_and(|(src, on)| {
+            (sparse.is_none() && src >= buses)
+                || src >= i32::MAX as u32
+                || (src == bus && on)
+                || details.is_none()
+        }) {
             return Err(fail());
         }
+        if let Some([prev, next, back, ahead, first]) = sparse {
+            let dest = bus as i32;
+            let src = feed.map_or(first, |(id, _)| id as i32);
+            if buses < 2
+                || first == dest
+                || (dest > 0 && first != 0)
+                || (dest == 0 && (first != next || prev != -1))
+                || (dest > 0 && (prev < 0 || prev >= dest))
+                || (next != -1 && next <= dest)
+                || (back != -1 && (back >= src || back == dest))
+                || (ahead != -1 && (ahead <= src || ahead == dest))
+            {
+                return Err(fail());
+            }
+        }
+        let navigation = sparse.unwrap_or_else(|| {
+            let id = bus as i32;
+            let first = if buses == 1 { -1 } else { i32::from(bus == 0) };
+            let src = feed.map_or(first, |(s, _)| s as i32);
+            let step = |v: i32, offset: i32, skip: bool| {
+                let mut n = v + offset;
+                if skip && n == id {
+                    n = n.saturating_add(offset);
+                }
+                if (0..buses as i32).contains(&n) {
+                    n
+                } else {
+                    -1
+                }
+            };
+            [
+                step(id, -1, false),
+                step(id, 1, false),
+                step(src, -1, true),
+                step(src, 1, true),
+                first,
+            ]
+        });
         let (fields, levels) = wire.split_once(" gains_permille=[").ok_or_else(fail)?;
         let fields: Vec<_> = fields.split_ascii_whitespace().collect();
         if fields.len() != 6 {
@@ -355,6 +659,7 @@ impl Snapshot {
             gains,
             bus,
             buses,
+            navigation,
             feed,
             master,
             strips,
@@ -370,6 +675,8 @@ pub enum Request {
     Mixer,
     Edit(u32, Edit),
     View(u32),
+    AddBus,
+    RemoveBus(u32),
     Clock(u32),
     /// Destination, source and requested state. None reads a single connection.
     Feed(u32, u32, Option<bool>),
@@ -386,6 +693,8 @@ impl Request {
             Self::Stop => (2, 0, 0),
             Self::Mixer => (3, 0, 0),
             Self::View(bus) => (17, bus, 0),
+            Self::AddBus => (24, 0, 0),
+            Self::RemoveBus(id) => (25, id, 0),
             Self::Clock(port) => (18, port, 0),
             Self::Feed(dst, src, None) => (21, dst, src),
             Self::Feed(dst, src, Some(true)) => (22, dst, src),
@@ -434,6 +743,8 @@ impl Request {
             (2, 0, 0) => Some(Self::Stop),
             (3, 0, 0) => Some(Self::Mixer),
             (17, bus, 0) => Some(Self::View(bus)),
+            (24, 0, 0) => Some(Self::AddBus),
+            (25, id, 0) => Some(Self::RemoveBus(id)),
             (18, port, 0) => Some(Self::Clock(port)),
             (19, bus, gain @ 0..=1000) => Some(Self::Master(bus, Edit::Fader(gain))),
             (20, bus, flag @ 0..=1) => Some(Self::Master(bus, Edit::Mute(flag != 0))),
@@ -615,6 +926,8 @@ impl Server {
         let answer = match request {
             Some(Request::Status) => control.report(),
             Some(Request::Mixer) => control.snapshot(true),
+            Some(Request::AddBus) => control.resize(None),
+            Some(Request::RemoveBus(id)) => control.resize(Some(id)),
             Some(Request::View(bus)) => control.bus_snapshot(bus, true),
             Some(Request::Feed(dst, src, on)) => control.feed(dst, src, on),
             Some(Request::Clock(port)) => control
@@ -736,7 +1049,7 @@ pub fn send(pid: u32, request: Request) -> Result<String> {
         if answer == "routing transition" {
             return Err(Error::new(
                 ErrorKind::WouldBlock,
-                "Bus fade in progress. Retry the connection.",
+                "Routing change in progress. Retry shortly.",
             ));
         }
         if answer == "invalid request" {
@@ -757,6 +1070,114 @@ mod tests {
         c.patch.apply(&mut m.routing, revision, ramp);
         c.applied.store(revision as u32, Release);
         revision
+    }
+
+    #[test]
+    fn sparse_ids_survive_removal_coalesced_edits_and_reopen() {
+        use crate::mix::Mixer;
+        for request in [Request::AddBus, Request::RemoveBus(2)] {
+            assert_eq!(Request::decode(&request.encode()), Some(request));
+            let mut malformed = request.encode();
+            malformed[12] = 1;
+            assert_eq!(Request::decode(&malformed), None);
+        }
+        let c = Control::with_buses(&[1000], 4).unwrap();
+        assert!(c.bind_monitor(3));
+        let open = || {
+            c.prepare(|count| {
+                Mixer::with_buses(&[32], count).map_err(|_| ErrorKind::InvalidData.into())
+            })
+            .unwrap()
+        };
+        let (mut m, mut live) = open();
+        let mut last = live.update(&c, &mut m, None, 1).unwrap();
+        let input = [0.5, -0.25];
+        let mut out = [0.; 2];
+        let frame = |m: &mut Mixer, live: &Live, out: &mut [f32]| {
+            m.enqueue(0, Some(&input), 2, 1).unwrap();
+            m.render_bus(out, live.monitor).unwrap();
+        };
+        assert_eq!(
+            Snapshot::parse(&c.feed(3, 0, Some(true))).unwrap().revision,
+            1
+        );
+        last = live.update(&c, &mut m, last, 1).unwrap();
+        frame(&mut m, &live, &mut out);
+        assert_eq!(out, input);
+        last = live.update(&c, &mut m, last, 1).unwrap();
+        for id in [0, 3, 99] {
+            assert_eq!(c.resize(Some(id)), "invalid request");
+        }
+        assert!(c.edit_master(3, Edit::Fader(500)));
+        last = live.update(&c, &mut m, last, 4).unwrap();
+        frame(&mut m, &live, &mut out);
+        assert_eq!(out, [0.4375, -0.21875]);
+        // Retain queued samples across compaction and preserve the playback ID.
+        m.enqueue(0, Some(&input), 2, 1).unwrap();
+        let removed = Snapshot::parse(&c.resize(Some(1))).unwrap();
+        assert_eq!((removed.bus, removed.buses, removed.revision), (0, 3, 3));
+        assert_eq!(removed.navigation, [-1, 2, -1, 3, 2]);
+        for invalid in ["-1:2:-1:3:0", "-1:2:-1:2:2", "-1:2:3:4", "-2:2:-1:3:2"] {
+            let wire = c.bus_snapshot(0, true).replace("-1:2:-1:3:2", invalid);
+            assert!(Snapshot::parse(&wire).is_err());
+        }
+        assert_eq!(c.resize(None), "routing transition");
+        assert!(!c.edit_bus(1, 0, Edit::Mute(false)));
+        assert!(c.edit_master(2, Edit::Fader(375)));
+        last = live.update(&c, &mut m, last, 4).unwrap();
+        assert_eq!((live.monitor, last), (2, Some(3)));
+        m.render_bus(&mut out, live.monitor).unwrap();
+        assert_eq!(out, [0.375, -0.1875]);
+        last = live.update(&c, &mut m, last, 4).unwrap();
+        assert_eq!(last, Some(4));
+        frame(&mut m, &live, &mut out);
+        assert_eq!(out, [0.3125, -0.15625]);
+        let added = Snapshot::parse(&c.resize(None)).unwrap();
+        assert_eq!((added.bus, added.buses), (4, 4));
+        assert!(added.strips[0].muted());
+        assert_eq!(added.navigation, [3, -1, -1, 2, 0]);
+        last = live.update(&c, &mut m, last, 4).unwrap();
+        frame(&mut m, &live, &mut out);
+        assert_eq!(out, [0.25, -0.125]);
+        assert_eq!(last, Some(5));
+        let row = Snapshot::parse(&c.feed(3, 0, None)).unwrap();
+        assert_eq!(
+            (row.bus, row.feed, row.master.gain()),
+            (3, Some((0, true)), 500)
+        );
+        assert_eq!(row.navigation, [2, 4, -1, 2, 0]);
+        assert_eq!(c.feed(2, 1, Some(true)), "invalid request");
+        assert_eq!(c.bus_snapshot(1, true), "invalid request");
+        let (mut reopened, mut restored) = open();
+        restored.update(&c, &mut reopened, None, 1).unwrap();
+        frame(&mut reopened, &restored, &mut out);
+        assert_eq!(out, [0.25, -0.125]);
+        assert!(c.resize(Some(4)).contains("buses=3"));
+        assert_eq!(c.resize(Some(4)), "invalid request");
+    }
+
+    #[test]
+    fn removing_a_patched_bus_requires_a_completed_disconnect() {
+        let c = Control::with_buses(&[1000], 2).unwrap();
+        assert!(c.bind_monitor(0));
+        let (mut m, mut live) = c
+            .prepare(|n| Ok(crate::mix::Mixer::with_buses(&[8], n).unwrap()))
+            .unwrap();
+        let mut revision = None;
+        for on in [true, false] {
+            Snapshot::parse(&c.feed(0, 1, Some(on))).unwrap();
+            revision = live.update(&c, &mut m, revision, 2).unwrap();
+            assert_eq!(c.resize(Some(1)), "routing transition");
+            m.enqueue(0, None, 2, 2).unwrap();
+            m.render(&mut [0.; 4]).unwrap();
+            revision = live.update(&c, &mut m, revision, 2).unwrap();
+            if on {
+                assert_eq!(c.resize(Some(1)), "invalid request");
+            }
+        }
+        assert_eq!(Snapshot::parse(&c.resize(Some(1))).unwrap().buses, 1);
+        assert_eq!(live.update(&c, &mut m, revision, 2).unwrap(), Some(3));
+        assert_eq!(m.bus_peaks().len(), 1);
     }
 
     #[test]
@@ -1042,7 +1463,7 @@ mod tests {
 
         // Pause the writer between storing the first gain and committing it.
         control.sequence.store(1, SeqCst);
-        control.levels[0].store(800, SeqCst);
+        control.board.lock().unwrap().levels[0].store(800, SeqCst);
         assert_eq!(control.pending_levels(Some(0), &mut gains), None);
         assert_eq!(gains, [200, 400, 1000]);
         control.sequence.store(2, SeqCst);
@@ -1153,6 +1574,6 @@ mod tests {
         assert!(!control.apply(2, 1));
         assert_eq!(control.sequence.load(Relaxed), 0);
         assert!(control.apply(1, 0));
-        assert_eq!(control.levels[1].load(Relaxed), 0);
+        assert_eq!(control.board.lock().unwrap().levels[1].load(Relaxed), 0);
     }
 }

@@ -206,7 +206,6 @@ impl Binding {
 struct Group {
     sources: Vec<Binding>,
     output: Option<Binding>,
-    monitor_bus: usize,
     analysis_rate: Option<u32>,
     sync_clocks: bool,
     deadline: Instant,
@@ -233,7 +232,6 @@ impl Group {
         Ok(Self {
             sources,
             output,
-            monitor_bus: config.monitor_bus,
             analysis_rate: config.analysis_rate,
             sync_clocks: config.sync_clocks,
             deadline: Instant::now() + config.duration,
@@ -285,7 +283,8 @@ pub fn run_instrumented<T>(
     control: &Control,
     begin: impl Fn() -> Result<T>,
 ) -> Result<Stats> {
-    if config.inputs.len() != control.input_peaks.len() || config.buses != control.bus_peaks.len() {
+    if config.inputs.len() != control.input_peaks.len() || !control.bind_monitor(config.monitor_bus)
+    {
         return Err(invalid("Control port count must match the stream group"));
     }
     let first = Monitor::routes()?;
@@ -320,9 +319,7 @@ pub fn run_instrumented<T>(
                     for clock in &control.clocks {
                         clock.clear();
                     }
-                    for meter in control.input_peaks.iter().chain(control.bus_peaks.iter()) {
-                        meter.store(0, Relaxed);
-                    }
+                    control.clear_peaks();
                 }
                 let expires = group
                     .deadline
@@ -449,19 +446,17 @@ impl Session {
             None
         } else {
             Some(
-                Mixer::with_clocks(&capacity, control.bus_peaks.len(), &rates, stats.rate, mode)
-                    .map_err(|_| invalid("Invalid stereo plan"))?,
+                control
+                    .prepare(|buses| {
+                        Mixer::with_clocks(&capacity, buses, &rates, stats.rate, mode)
+                            .map_err(|_| std::io::ErrorKind::InvalidInput.into())
+                    })
+                    .map_err(|_| invalid("Invalid saved mixer layout"))?,
             )
         };
         let mut scratch = vec![0.; 2 * largest];
-        stats.converter_delay_frames = mix.as_ref().map_or(0, |m| m.conversion_delay);
-        let mut levels = vec![0; control.level_count()];
-        if let Some(mixer) = &mut mix {
-            control
-                .patch
-                .restore(control.bus_peaks.len(), &mut mixer.routing)
-                .map_err(|_| invalid("Invalid saved bus graph"))?;
-        }
+        stats.converter_delay_frames = mix.as_ref().map_or(0, |(m, _)| m.conversion_delay);
+
         for ((meter, &hz), &size) in control.clocks.iter().zip(&rates).zip(&capacity) {
             meter.prepare(hz, stats.rate, size);
         }
@@ -492,17 +487,10 @@ impl Session {
             };
             let stamp = Instant::now();
             let mut frames = 0;
-            if let Some(mixer) = &mut mix {
-                if let Some(version) = control.pending_levels(applied, &mut levels) {
-                    if mixer.apply_mix(&levels, ramp).is_err() {
-                        return Err(Error::from_hresult(E_UNEXPECTED));
-                    }
-                    applied = Some(version);
-                    control.patch.apply(&mut mixer.routing, version, ramp);
-                    control.applied.store(version as u32, Release);
-                } else if let Some(current) = applied {
-                    control.patch.apply(&mut mixer.routing, current, ramp);
-                }
+            if let Some((mixer, live)) = &mut mix {
+                applied = live
+                    .update(control, mixer, applied, ramp)
+                    .map_err(|_| Error::from_hresult(E_UNEXPECTED))?;
                 for (i, source) in sources.iter_mut().enumerate() {
                     let channels = source.client.stream.channels;
                     // Bound the drain even if a malfunctioning producer never becomes empty.
@@ -557,7 +545,7 @@ impl Session {
                     out.silence(vacant)?;
                 }
             }
-            if let Some(mixer) = &mut mix {
+            if let Some((mixer, live)) = &mut mix {
                 let update_clocks = group.sync_clocks && frames != 0;
                 let master = if !update_clocks {
                     None
@@ -569,7 +557,7 @@ impl Session {
                 while frames > 0 {
                     let n = frames.min(largest);
                     let dst = &mut scratch[..2 * n];
-                    if mixer.render_bus(dst, group.monitor_bus).is_err() {
+                    if mixer.render_bus(dst, live.monitor).is_err() {
                         return Err(Error::from_hresult(E_UNEXPECTED));
                     }
                     if let Some(out) = &output {
@@ -577,7 +565,7 @@ impl Session {
                     }
                     stats.peak = stats.peak.max(mixer.stats.peak);
                     control.peak.store(mixer.stats.peak.to_bits(), Relaxed);
-                    for (meter, &peak) in control.bus_peaks.iter().zip(mixer.bus_peaks()) {
+                    for (meter, &peak) in live.peaks().iter().zip(mixer.bus_peaks()) {
                         meter.store(peak.to_bits(), Relaxed);
                     }
                     for (i, meter) in control.input_peaks.iter().enumerate() {

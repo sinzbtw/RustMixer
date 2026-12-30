@@ -77,13 +77,52 @@ impl Master {
     }
 }
 
-pub struct Mixer {
-    pub(crate) routing: crate::patch::Program,
+/// Destination storage can change independently of the input FIFOs and clocks.
+pub(crate) struct Rows {
     masters: Vec<Master>,
-    ports: Vec<Port>,
     // Bus-major sends share one captured quantum and one compiled summing kernel.
     sends: Vec<SendRamp>,
     peaks: Vec<f32>,
+}
+
+impl Rows {
+    pub fn prepare(width: usize, buses: usize) -> Result<Self, Invalid> {
+        let count = width.checked_mul(buses).ok_or(Invalid::Size)?;
+        let mut ramps = Vec::new();
+        ramps.try_reserve_exact(count).map_err(|_| Invalid::Size)?;
+        ramps.resize(count, SendRamp::default());
+        Ok(Self {
+            sends: ramps,
+            masters: vec![
+                Master {
+                    current: 1.,
+                    target: 1.,
+                    step: 0.,
+                    remaining: 0
+                };
+                buses
+            ],
+            peaks: vec![0.; buses],
+        })
+    }
+
+    /// Preserve the exact phase of every surviving ramp.
+    pub fn install(&mut self, prepared: &mut Self, from: &[Option<usize>], width: usize) {
+        for (new, old) in from.iter().enumerate() {
+            if let Some(old) = *old {
+                prepared.masters[new] = self.masters[old];
+                prepared.sends[new * width..(new + 1) * width]
+                    .clone_from_slice(&self.sends[old * width..(old + 1) * width]);
+            }
+        }
+        std::mem::swap(self, prepared);
+    }
+}
+
+pub struct Mixer {
+    pub(crate) routing: crate::patch::Program,
+    pub(crate) rows: Rows,
+    ports: Vec<Port>,
     plan: Plan,
     block: Vec<f32>,
     pub conversion_delay: usize,
@@ -117,10 +156,7 @@ impl Mixer {
         if buses == 0 || capacities.is_empty() || capacities.contains(&0) {
             return Err(Invalid::InvalidPort);
         }
-        let count = capacities.len().checked_mul(buses).ok_or(Invalid::Size)?;
-        let mut ramps = Vec::new();
-        ramps.try_reserve_exact(count).map_err(|_| Invalid::Size)?;
-        ramps.resize(count, SendRamp::default());
+        let rows = Rows::prepare(capacities.len(), buses)?;
         let inputs = capacities.len().checked_mul(STEREO).ok_or(Invalid::Size)?;
         let sends: Vec<_> = (0..inputs)
             .map(|i| SendLevel {
@@ -146,18 +182,8 @@ impl Mixer {
         }
         Ok(Self {
             ports,
-            sends: ramps,
+            rows,
             routing: crate::patch::Program::default(),
-            masters: vec![
-                Master {
-                    current: 1.,
-                    target: 1.,
-                    step: 0.,
-                    remaining: 0
-                };
-                buses
-            ],
-            peaks: vec![0.; buses],
             plan,
             block: vec![0.; inputs * BLOCK],
             conversion_delay: 0,
@@ -241,10 +267,10 @@ impl Mixer {
 
     /// A complete revision contains bus-major sends followed by all masters.
     pub fn apply_mix(&mut self, levels: &[u32], ramp: usize) -> Result<(), Invalid> {
-        if levels.len() != self.sends.len() + self.masters.len() {
+        if levels.len() != self.rows.sends.len() + self.rows.masters.len() {
             return Err(Invalid::Size);
         }
-        let (sends, masters) = levels.split_at(self.sends.len());
+        let (sends, masters) = levels.split_at(self.rows.sends.len());
         if masters
             .iter()
             .any(|&word| Strip::from_master(word).is_none())
@@ -252,7 +278,7 @@ impl Mixer {
             return Err(Invalid::InvalidGain);
         }
         self.apply_strips(sends, ramp)?;
-        for (master, &word) in self.masters.iter_mut().zip(masters) {
+        for (master, &word) in self.rows.masters.iter_mut().zip(masters) {
             master.set(Strip::from_master(word).unwrap(), ramp);
         }
         Ok(())
@@ -260,7 +286,7 @@ impl Mixer {
 
     /// Validate every bus before publishing any target. Solo gates only its bus.
     pub fn apply_strips(&mut self, levels: &[u32], ramp: usize) -> Result<(), Invalid> {
-        if levels.len() != self.sends.len() || ramp == 0 {
+        if levels.len() != self.rows.sends.len() || ramp == 0 {
             return Err(Invalid::Size);
         }
         if levels.iter().any(|&word| Strip::from_word(word).is_none()) {
@@ -278,7 +304,7 @@ impl Mixer {
     }
 
     pub fn bus_peaks(&self) -> &[f32] {
-        &self.peaks
+        &self.rows.peaks
     }
 
     fn set_matrix(
@@ -287,7 +313,7 @@ impl Mixer {
         target: [f32; 4],
         transition: usize,
     ) -> Result<(), Invalid> {
-        let p = self.sends.get_mut(index).ok_or(Invalid::InvalidPort)?;
+        let p = self.rows.sends.get_mut(index).ok_or(Invalid::InvalidPort)?;
         if target != p.target {
             p.target = target;
             p.ramp = transition;
@@ -340,7 +366,7 @@ impl Mixer {
 
     /// Select one output without advancing input queues a second time.
     pub fn render_bus(&mut self, destination: &mut [f32], bus: usize) -> Result<(), Invalid> {
-        if bus >= self.peaks.len() {
+        if bus >= self.rows.peaks.len() {
             return Err(Invalid::InvalidPort);
         }
         self.render_interleaved(destination, Some(bus))
@@ -359,13 +385,13 @@ impl Mixer {
         let stride = if selected.is_some() {
             STEREO
         } else {
-            self.peaks.len() * STEREO
+            self.rows.peaks.len() * STEREO
         };
         if !destination.len().is_multiple_of(stride) {
             return Err(Invalid::Size);
         }
         self.stats.peak = 0.;
-        self.peaks.fill(0.);
+        self.rows.peaks.fill(0.);
         for port in &mut self.ports {
             port.input_peak = 0.;
         }
@@ -390,9 +416,9 @@ impl Mixer {
                 }
             }
             let width = self.ports.len();
-            for index in 0..self.peaks.len() {
+            for index in 0..self.rows.peaks.len() {
                 let bus = self.routing.order.get(index).copied().unwrap_or(index);
-                let sends = &mut self.sends[bus * width..(bus + 1) * width];
+                let sends = &mut self.rows.sends[bus * width..(bus + 1) * width];
                 let mut active = false;
                 for ((port, send), lanes) in self
                     .ports
@@ -427,7 +453,7 @@ impl Mixer {
                     None => Some(bus * STEREO),
                     Some(index) => (bus == index).then_some(0),
                 };
-                let master = &mut self.masters[bus];
+                let master = &mut self.rows.masters[bus];
                 let linked = self.routing.incoming(bus);
                 if !active && !linked {
                     if let Some(cache) = self.routing.output(bus) {
@@ -460,7 +486,7 @@ impl Mixer {
                         if let Some(cache) = self.routing.output(bus) {
                             cache[i][ch] = sample;
                         }
-                        self.peaks[bus] = self.peaks[bus].max(sample.abs());
+                        self.rows.peaks[bus] = self.rows.peaks[bus].max(sample.abs());
                         self.stats.clipped += u64::from(sample.abs() > 1.);
                         if let Some(offset) = offset {
                             frame[offset + ch] = sample.clamp(-1., 1.);
@@ -472,7 +498,7 @@ impl Mixer {
             }
             self.routing.advance(frames);
         }
-        self.stats.peak = self.peaks[0];
+        self.stats.peak = self.rows.peaks[0];
         Ok(())
     }
 }

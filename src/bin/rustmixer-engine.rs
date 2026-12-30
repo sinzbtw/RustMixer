@@ -19,14 +19,15 @@ rustmixer-engine status PID | mixer PID | clock PID PORT | gain PID PORT PERMILL
 rustmixer-engine mute|solo|invert PID PORT on|off
 rustmixer-engine bus-gain PID BUS PERMILLE | bus-mute PID BUS on|off
 rustmixer-engine bus-send PID SOURCE DEST on|off|show
+rustmixer-engine bus-add PID | bus-remove PID BUS
 rustmixer-engine balance PID PORT -1000..1000
 rustmixer-engine route PID PORT ll|rl|lr|rr on|off
 rustmixer-engine tap PID PORT ll|rl|lr|rr pre|post
 With --analyze, --analysis-rate HZ selects the internal rate (8000..192000).
 Use --sync-clocks to follow input 0 in analysis or the render destination in monitoring.
 Repeat --aux at startup for muted internal stereo buses. Bus 0 is main.
-Prefix mixer or a strip command with --bus INDEX to select a destination.
-With --monitor-to, --monitor-bus INDEX selects the sole playback bus (default 0).
+Prefix mixer or a strip command with --bus ID to select a destination.
+With --monitor-to, --monitor-bus ID selects the sole playback bus (default 0).
 Add --recover to opt into reopening the same endpoint IDs for up to 10 seconds after invalidation.
 GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix.");
         return Ok(());
@@ -38,8 +39,8 @@ GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix
         _ => (None, args.as_slice()),
     };
     match args[0].as_str() {
-        "bus-send" | "bus-gain" | "bus-mute" | "status" | "clock" | "gain" | "stop" | "mixer"
-        | "mute" | "solo" | "invert" | "balance" | "route" | "tap" => {
+        "bus-add" | "bus-remove" | "bus-send" | "bus-gain" | "bus-mute" | "status" | "clock"
+        | "gain" | "stop" | "mixer" | "mute" | "solo" | "invert" | "balance" | "route" | "tap" => {
             let switch = |s: &str| -> Result<bool, &'static str> {
                 match s {
                     "on" => Ok(true),
@@ -49,6 +50,8 @@ GAIN = integer 0..1000. Port indices start at 0. Only --monitor-to plays the mix
             };
             let request = match args {
                 [a, _] if a == "status" => Request::Status,
+                [a, _] if a == "bus-add" => Request::AddBus,
+                [a, _, id] if a == "bus-remove" => Request::RemoveBus(id.parse()?),
                 [a, _, port] if a == "clock" => Request::Clock(port.parse()?),
                 [a, _] if a == "stop" => Request::Stop,
                 [a, _, source, dest, state] if a == "bus-send" => {

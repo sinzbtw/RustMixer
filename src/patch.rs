@@ -19,6 +19,7 @@ pub(crate) enum Rejected {
 #[derive(Default)]
 pub(crate) struct Program {
     pub order: Vec<usize>,
+    layout: Option<Box<crate::control::Resize>>,
     // Fan-out shares a single unclipped stereo block per active source bus.
     cache: Vec<[[f32; STEREO]; BLOCK]>,
     slots: Vec<Option<usize>>,
@@ -183,6 +184,46 @@ impl Patchbay {
         let rev = seq.load(SeqCst) / 2 + 1;
         let program = Program::prepare(buses, &links, Some((src, dst, on)), rev)
             .map_err(|_| Rejected::Feedback)?;
+        self.offer(program, links, &mut book, seq);
+        Ok(())
+    }
+
+    pub fn resize(
+        &self,
+        change: crate::control::Resize,
+        remove: Option<usize>,
+        seq: &AtomicU64,
+    ) -> Result<(), Rejected> {
+        let mut book = self.book.lock().unwrap();
+        if book.revision != self.settled.load(Acquire) {
+            return Err(Rejected::Busy);
+        }
+        let mut links = book.links.clone();
+        if let Some(slot) = remove {
+            for (a, b) in &mut links {
+                if *a == slot || *b == slot {
+                    return Err(Rejected::Unknown);
+                }
+                *a -= usize::from(*a > slot);
+                *b -= usize::from(*b > slot);
+            }
+        }
+        let rev = seq.load(SeqCst) / 2 + 1;
+        let mut program =
+            Program::prepare(change.buses(), &links, None, rev).map_err(|_| Rejected::Unknown)?;
+        program.layout = Some(Box::new(change));
+        self.offer(program, links, &mut book, seq);
+        Ok(())
+    }
+
+    fn offer(
+        &self,
+        program: Program,
+        links: Vec<(usize, usize)>,
+        book: &mut Book,
+        seq: &AtomicU64,
+    ) {
+        let rev = program.revision;
         let next = Box::into_raw(Box::new(program));
         seq.fetch_add(1, SeqCst);
         let old = self.slot.swap(next, AcqRel);
@@ -191,7 +232,6 @@ impl Patchbay {
         self.offered.store(rev, Release);
         seq.fetch_add(1, SeqCst);
         Self::reclaim(old);
-        Ok(())
     }
 
     /// Before stream start only. A reopened group needs the latest accepted edges.
@@ -207,12 +247,17 @@ impl Patchbay {
     /// Move prepared vectors at the block boundary. A later edit on the
     /// controller frees the previous storage. Never wait for the writer.
     #[inline]
-    pub fn apply(&self, live: &mut Program, version: u64, ramp: usize) {
+    pub fn apply<'a>(
+        &self,
+        live: &'a mut Program,
+        version: u64,
+        ramp: usize,
+    ) -> Option<(u64, &'a mut crate::control::Resize)> {
         let ticket = self.offered.load(Acquire);
         if ticket > live.revision && ticket <= version {
             let ptr = self.slot.swap(std::ptr::null_mut(), AcqRel);
             if ptr.is_null() {
-                return;
+                return None;
             }
             // SAFETY: swap transferred exclusive ownership of a staged Box.
             // No other party has a reference to it before we return the slot.
@@ -220,6 +265,9 @@ impl Patchbay {
                 std::ptr::swap(ptr, live);
             }
             self.slot.store(ptr, Release);
+            if let Some(layout) = live.layout.as_deref_mut() {
+                return Some((ticket, layout));
+            }
             live.ramp = ramp.max(1);
             live.remaining = live.ramp;
         }
@@ -227,6 +275,7 @@ impl Patchbay {
         {
             self.settled.store(live.revision, Release);
         }
+        None
     }
 
     fn reclaim(ptr: *mut Program) {

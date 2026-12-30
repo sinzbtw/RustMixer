@@ -144,34 +144,40 @@ fn prepared_path_keeps_heap_quiet_across_wraps_and_xruns() {
 #[test]
 #[ignore = "Requires explicitly selected local loopback endpoints"]
 fn local_wasapi_service_memory() {
-    check_service_memory(1, None, false, 0);
+    check_service_memory(1, None, false, 0, false);
 }
 
 #[test]
 #[ignore = "Two selected WASAPI loopbacks with two muted auxiliary sends per input"]
 fn local_aux_service_memory() {
-    check_service_memory(3, None, false, 0);
+    check_service_memory(3, None, false, 0, false);
 }
 
 #[test]
 #[ignore = "Two explicitly selected 48 kHz loopbacks analyzed at 44.1 kHz"]
 fn local_converted_service_memory() {
-    check_service_memory(3, Some(44100), false, 0);
+    check_service_memory(3, Some(44100), false, 0, false);
 }
 
 #[test]
 #[ignore = "Two explicitly selected 48 kHz loopbacks with input 0 as reference"]
 fn local_follow_service_memory() {
-    check_service_memory(3, Some(44100), true, 0);
+    check_service_memory(3, Some(44100), true, 0, false);
 }
 
 #[test]
 #[ignore = "Two explicit 48 kHz loopbacks and exclusive access to this test PID's IPC server"]
 fn local_live_bus_patches() {
-    check_service_memory(3, None, false, 1000);
+    check_service_memory(3, None, false, 1000, false);
 }
 
-fn toggle_bus_sends(control: &rustmixer_lab::control::Control, edits: u32) {
+#[test]
+#[ignore = "Two explicit 48 kHz loopbacks and exclusive access to this test PID's IPC server"]
+fn local_live_bus_resize() {
+    check_service_memory(3, None, false, 1000, true);
+}
+
+fn exercise_routing(control: &rustmixer_lab::control::Control, edits: u32, resize: bool) {
     use rustmixer_lab::control::{Request, Snapshot, send};
     use std::{
         process,
@@ -194,8 +200,14 @@ fn toggle_bus_sends(control: &rustmixer_lab::control::Control, edits: u32) {
     let mut busy = 0;
     for i in 1..=edits {
         let enabled = i % 2 == 1;
+        let id = 3 + (i - 1) / 2;
+        let request = match (resize, enabled) {
+            (true, true) => Request::AddBus,
+            (true, false) => Request::RemoveBus(id),
+            _ => Request::Feed(2, 0, Some(enabled)),
+        };
         let reply = loop {
-            match send(process::id(), Request::Feed(2, 0, Some(enabled))) {
+            match send(process::id(), request) {
                 Ok(raw) => break Snapshot::parse(&raw).unwrap(),
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
                     busy += 1;
@@ -204,10 +216,16 @@ fn toggle_bus_sends(control: &rustmixer_lab::control::Control, edits: u32) {
                 Err(err) => panic!("Routing IPC failed on edit {i}: {err}"),
             }
         };
-        assert_eq!(
-            (reply.bus, reply.feed, reply.revision),
-            (2, Some((0, enabled)), i)
-        );
+        assert_eq!(reply.revision, i);
+        if resize {
+            assert_eq!(reply.buses, 3 + u32::from(enabled));
+            assert_eq!(reply.bus, if enabled { id } else { 0 });
+            if enabled {
+                assert!(reply.strips.iter().all(|s| s.muted()));
+            }
+        } else {
+            assert_eq!((reply.bus, reply.feed), (2, Some((0, enabled))));
+        }
         while control.applied.load(Acquire) != i {
             wait();
         }
@@ -224,7 +242,13 @@ fn toggle_bus_sends(control: &rustmixer_lab::control::Control, edits: u32) {
     control.stop.store(true, Release);
 }
 
-fn check_service_memory(buses: usize, analysis: Option<u32>, sync_clocks: bool, edits: u32) {
+fn check_service_memory(
+    buses: usize,
+    analysis: Option<u32>,
+    sync_clocks: bool,
+    edits: u32,
+    resize: bool,
+) {
     use rustmixer_lab::{
         control::Control,
         engine::{self, Config},
@@ -270,7 +294,7 @@ fn check_service_memory(buses: usize, analysis: Option<u32>, sync_clocks: bool, 
         let pipe = rustmixer_lab::control::Server::bind().unwrap();
         std::thread::scope(|scope| {
             let server = scope.spawn(|| pipe.serve(&control));
-            let client = scope.spawn(|| toggle_bus_sends(&control, edits));
+            let client = scope.spawn(|| exercise_routing(&control, edits, resize));
             let result = run();
             control
                 .stop

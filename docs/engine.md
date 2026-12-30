@@ -89,7 +89,7 @@ $engine = './target/release/rustmixer-engine.exe'
 
 The audio thread dequeues each input once per block. Each bus reads those frames with its own gain ramps. A single prepared summing plan and scratch area serve all buses sequentially. Silent destinations skip the kernel. The engine samples the bus-major control vector once per service pass and keeps the previous revision if an edit overlaps the copy. A rejected index cannot edit another bus. The meters hold the maximum absolute sample before clamping for the most recent render, and the clipping counter covers all destinations.
 
-The library can return every stereo pair interleaved by frame with `render_all`. The current Windows host can send one selected bus to one explicitly chosen output using `--monitor-to` with `--monitor-bus N`. The default playback bus is Main. The parser rejects missing buses and combinations with analysis or silence. The engine applies connection changes at audio service boundaries. Changing the number of buses still requires an engine restart. Independent Windows sinks, hot insertion and removal, arbitrary speaker layouts and clock synchronization remain open.
+The library can return every stereo pair interleaved by frame with `render_all`. The current Windows host can send one selected bus to one explicitly chosen output using `--monitor-to` with `--monitor-bus N`. The default playback bus is Main. The parser rejects missing buses and combinations with analysis or silence. The engine applies connection changes at audio service boundaries. [Live bus edits](#editing-buses-during-playback) preserve the selected output ID. Independent Windows sinks, device hotplug, arbitrary speaker layouts and long-term clock qualification remain open.
 
 ### Strip verification
 
@@ -208,6 +208,37 @@ Local Windows 11 x64 release observations with two explicitly selected silent vi
 - [Allocator and IPC test](../tests/rt_memory.rs) at 48 kHz with three buses. Set `RUSTMIXER_TEST_LOOPBACK_A` and `RUSTMIXER_TEST_LOOPBACK_B` to the two explicit virtual render IDs. Run `cargo test --locked --release --all-features --test rt_memory local_live_bus_patches -- --ignored --exact --nocapture`. The test alternated Main → Aux 2 on and off 1,000 times through the local server. Each command had its own applied revision. Three attempts arrived during a fade and succeeded on retry. The service produced 1,359,360 frames over 28.36 s including 1,358,880 frames during edits. It recorded zero observed Rust heap operations, gaps, losses, timeouts and over-period events. Processing p99 / maximum were 47 / 121 µs at a 10 ms period.
 
 The live workload was silent. Offline PCM establishes channel values and transition bounds. The hardware workload, full resource comparison, device hot insertion, multichannel layouts, node editing, UI gesture timing and concurrent hardware sinks remain open. One-hour stability and round-trip delay need dedicated measurements.
+
+### Editing buses during playback
+
+In Mixer or Matrix choose **+ Aux** to create a stereo bus. Its input sends start muted at unity. Select an auxiliary, choose **Remove** and confirm with **Confirm**. Disconnect every incoming and outgoing bus send first and wait for the fade to finish. Main and the selected playback bus stay pinned. A silence-only session rejects layout commands.
+
+```powershell
+& $engine bus-add $engineId
+& $engine --bus $newBus mixer $engineId
+& $engine bus-remove $engineId $newBus
+```
+
+Set `$engineId` to the running engine PID. Before the second command, set `$newBus` to the `bus` value from the first reply. IDs increase for the life of the service. Removing Aux 1 leaves Aux 2 at ID 2. The next insert receives a fresh ID. Stale reads and writes fail. A window on a removed bus returns to Main on its next successful refresh. A surviving view follows its original destination. [IPC details](api.md#stage-1-local-ipc)
+
+The controller builds a new dependency order, remaps links and prepares muted rows and targets. At a service boundary the audio worker carries the current send and master ramps into the staged rows and swaps storage. Input queues, converters and clock histories stay in place. A later edit reclaims retired storage on the controller. When a fader command arrives after staging, a later pass reads its target from the new layout. Reopening the stream restores the latest layout and routes by ID.
+
+#### Live layout checks
+
+- The offline mixer test deletes a middle row with a queued stereo frame and a master ramp in progress. It checks the remaining samples, the feed from bus 0 to bus 3, a simultaneous fader edit, the monitor ID, a new muted row, stale commands and recovery. A second test rejects deletion during a send transition and while a link exists.
+- On Windows 11 x64, two explicitly selected silent virtual stereo loopbacks ran in analysis at 48 kHz with a 10 ms service period. Set `RUSTMIXER_TEST_LOOPBACK_A` and `RUSTMIXER_TEST_LOOPBACK_B` to their render IDs. Run `cargo test --locked --release --all-features --test rt_memory local_live_bus_resize -- --exact --ignored --nocapture`. The server accepted 500 insertions and 500 removals in alternation, each with a separate applied revision. The graph advanced 1,354,560 frames during the edit window. The 28.28 s run produced 1,355,040 frames with zero observed heap operations on the service thread, zero lost frames, gaps, timeouts and overruns. Processing p99 was 50 µs and the maximum was 174 µs.
+- Two release Slint clients opened on Aux 1 and Aux 3. The CLI changed Aux 3 to 620, deleted Aux 1, created Aux 4 and connected Main to Aux 3. The first client returned to Main and offered Aux 2 as a source. The other retained Aux 3 at 620 and observed the send at applied revision 5. Over 8.11 s the same analysis process produced 386,880 frames with zero xruns or discontinuities. This checks live client state. Pointer, keyboard, layout and accessibility checks remain open.
+
+#### Layout cost
+
+Use the headless release build and two loopbacks from the [bus send cost check](#bus-send-cost). The fixed run started with IDs 0, 1, 2. The sparse run started identically, then added 3, removed 1, added 4 and removed 3. Both ended with three buses, both inputs at 500 and unmuted on all three, with no inter-bus sends. Wait three seconds after setup and sample the engine PID for 17 seconds. CPU means use elapsed-time weighting. Service timing includes setup.
+
+| Layout | Samples / s | Mean CPU % | Max CPU % | Peak WS MiB | Peak Private WS MiB | Peak Private Bytes MiB | Service p99 / max µs |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| [Fixed](results/stage3-live-bus-fixed.csv) | 9 / 17.45 | 0.02986 | 0.09489 | 12.60938 | 1.71484 | 2.30859 | 48 / 102 |
+| [Sparse](results/stage3-live-bus-sparse.csv) | 13 / 17.45 | 0.05224 | 0.19349 | 12.60547 | 1.70703 | 2.30859 | 47 / 83 |
+
+Against the previous [three-bus build B](results/stage3-bus-send-b.csv), the fixed run used 8,192 more bytes of peak WS. The sparse run used 4,096 more bytes than B. Both traces recorded zero sampled process I/O and zero losses or period overruns. The fixed run's first counter took 6.70 s. These short, single measurements cover the engine alone. Idle UI cost, system and driver attribution, 128-frame latency, simultaneous physical outputs, scaling and endurance still need separate evidence under the [performance protocol](performance.md).
 
 ### Bus send cost
 

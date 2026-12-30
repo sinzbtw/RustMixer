@@ -64,6 +64,8 @@ Select **Mixer** to adjust input gain, balance, polarity, Mute and Solo. Mute pr
 
 To build a second mix, add `--aux` to the analysis command. Repeat it for more stereo buses. Use the arrows above the meter to select **Main** or **Aux 1** in either view. Each auxiliary send starts muted. Set its gain and then unmute it. Solo affects only the selected bus. [Bus commands and verification](docs/engine.md#independent-stereo-buses).
 
+Use **+ Aux** to add a muted bus while the engine runs. Disconnect its bus sends in both directions before choosing **Remove** and **Confirm**. Main and the selected playback bus stay available. Removing a bus preserves the IDs of the others. [Live bus commands and checks](docs/engine.md#editing-buses-during-playback).
+
 Use **Bus gain** and **Mute** below the meter to control the selected output in either view. Muting a bus keeps its saved level and individual sends. [Output controls and CLI](docs/engine.md#bus-output-controls).
 
 To feed one bus into another, select the destination above the meter. Choose a source under **Bus send** and click **Connect**. The send follows source gain and mute. Use **Disconnect** to fade it out. The engine rejects loops. [Bus routing and CLI](docs/engine.md#live-stereo-bus-sends).

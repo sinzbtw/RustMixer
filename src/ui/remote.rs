@@ -84,7 +84,13 @@ slint::slint! {
         in property <bool> connected;
         in property <int> bus;
         in property <int> buses: 1;
+        in property <int> previous-bus: -1;
+        in property <int> next-bus: -1;
+        in property <int> previous-source: -1;
+        in property <int> next-source: -1;
         callback select-bus(int);
+        callback resize-buses(bool);
+        in-out property <int> confirm-removal: -1;
         in property <int> sender-id: -1;
         in property <bool> send-active;
         in property <bool> send-ready;
@@ -114,8 +120,8 @@ slint::slint! {
                     HorizontalLayout {
                         if root.buses > 1: Button {
                             text: "‹"; accessible-label: @tr("Previous bus");
-                            enabled: root.connected && root.bus > 0;
-                            clicked => {root.select-bus(root.bus - 1);}
+                            enabled: root.connected && root.previous-bus >= 0;
+                            clicked => {root.select-bus(root.previous-bus);}
                         }
                         Text {
                             text: root.bus == 0 ? @tr("Main   ·   Peak") : @tr("Aux {}   ·   Peak", root.bus);
@@ -123,8 +129,8 @@ slint::slint! {
                         }
                         if root.buses > 1: Button {
                             text: "›"; accessible-label: @tr("Next bus");
-                            enabled: root.connected && root.bus + 1 < root.buses;
-                            clicked => {root.select-bus(root.bus + 1);}
+                            enabled: root.connected && root.next-bus >= 0;
+                            clicked => {root.select-bus(root.next-bus);}
                         }
                         Text { text: root.db <= -60 ? @tr("≤ −60 dBFS") : root.db + " dBFS";
                             horizontal-alignment: right; color: #99b0c8; }
@@ -156,6 +162,23 @@ slint::slint! {
             HorizontalLayout {
                 height: 36px;
                 spacing: 6px;
+                Button { text: @tr("+ Aux"); accessible-label: @tr("Add muted bus");
+                    enabled: root.connected && root.channels.length > 0;
+                    clicked => {root.confirm-removal = -1; root.resize-buses(true);}
+                }
+                if root.bus > 0: Button {
+                    text: root.confirm-removal == root.bus ? @tr("Confirm") : @tr("Remove");
+                    accessible-label: @tr("Remove selected bus");
+                    enabled: root.connected;
+                    clicked => {
+                        if root.confirm-removal == root.bus {
+                            root.confirm-removal = -1;
+                            root.resize-buses(false);
+                        } else {
+                            root.confirm-removal = root.bus;
+                        }
+                    }
+                }
                 Text { text: root.matrix ? @tr("Routing matrix") : @tr("Input strips"); color: #e4edf6; font-weight: 700; font-size: 17px; vertical-alignment: center; }
                 Switch {width: 94px; label: @tr("Mixer"); active: !root.matrix; enabled: true; switch-now => {root.matrix = false;} }
                 Switch {width: 94px; label: @tr("Matrix"); active: root.matrix; enabled: true; switch-now => {root.matrix = true;} }
@@ -164,7 +187,7 @@ slint::slint! {
                 height: 34px; spacing: 7px;
                 Text { text: @tr("Bus send"); color: #b6c9df; vertical-alignment: center; }
                 Button { text: "‹"; accessible-label: @tr("Previous source bus");
-                    enabled: root.connected && root.sender-id > (root.bus == 0 ? 1 : 0);
+                    enabled: root.connected && root.send-ready && root.previous-source >= 0;
                     clicked => {root.move-source(-1);}
                 }
                 Text {
@@ -172,7 +195,7 @@ slint::slint! {
                     color: #dce8f7; vertical-alignment: center; horizontal-alignment: center;
                 }
                 Button { text: "›"; accessible-label: @tr("Next source bus");
-                    enabled: root.connected && root.sender-id >= 0 && root.sender-id + 1 < root.buses && (root.sender-id + 1 != root.bus || root.bus + 1 < root.buses);
+                    enabled: root.connected && root.send-ready && root.next-source >= 0;
                     clicked => {root.move-source(1);}
                 }
                 Text { text: root.bus == 0 ? @tr("→ Main") : @tr("→ Aux {}", root.bus); color: #b6c9df; vertical-alignment: center; }
@@ -296,6 +319,7 @@ slint::slint! {
 
 enum Signal {
     Poll(u32, i32),
+    Resize(u32, bool),
     Feed(u32, u32, bool),
     Set(u32, u32, Edit),
     Master(u32, Edit),
@@ -324,7 +348,10 @@ pub fn open(
             for action in rx {
                 let started = std::time::Instant::now();
                 let polling = matches!(action, Signal::Poll(..));
+                let resizing = matches!(action, Signal::Resize(..));
                 let (bus, request) = match action {
+                    Signal::Resize(bus, true) => (bus, Request::AddBus),
+                    Signal::Resize(bus, false) => (bus, Request::RemoveBus(bus)),
                     Signal::Set(0, i, edit) => (0, Request::Edit(i, edit)),
                     Signal::Poll(bus, src) if src >= 0 && src as u32 != bus => {
                         (bus, Request::Feed(bus, src as u32, None))
@@ -335,15 +362,31 @@ pub fn open(
                     Signal::Master(bus, edit) => (bus, Request::Master(bus, edit)),
                     Signal::Poll(bus, _) => (bus, Request::View(bus)),
                 };
-                let feed_source = match request {
+                let mut feed_source = match request {
                     Request::Feed(_, src, _) => Some(src),
                     _ => None,
                 };
                 let reply = send(pid, request)
+                    .or_else(|err| {
+                        // A different client may have removed the source. Retry a read only.
+                        if polling
+                            && feed_source.is_some()
+                            && err.kind() == std::io::ErrorKind::InvalidInput
+                        {
+                            feed_source = None;
+                            send(pid, Request::View(bus))
+                        } else {
+                            Err(err)
+                        }
+                    })
                     .and_then(|s| Snapshot::parse(&s))
                     .and_then(|snapshot| {
                         if snapshot.feed.map(|(src, _)| src) != feed_source
-                            || snapshot.bus != bus
+                            || match request {
+                                Request::AddBus => snapshot.bus == 0,
+                                Request::RemoveBus(_) => snapshot.bus != 0,
+                                _ => snapshot.bus != bus,
+                            }
                             || snapshot.strips.len() != snapshot.gains.len()
                         {
                             return Err(std::io::ErrorKind::InvalidData.into());
@@ -352,7 +395,7 @@ pub fn open(
                     });
                 // The single-slot reply channel also bounds pending wakeups.
                 if events
-                    .send((reply, polling, started, bus, feed_source))
+                    .send((reply, polling, started, bus, feed_source, resizing))
                     .is_err()
                     || wake
                         .upgrade_in_event_loop(|ui| ui.invoke_reply_ready())
@@ -408,11 +451,12 @@ pub fn open(
         if !view.get_connected() || !matches!(step, -1 | 1) {
             return;
         }
-        let mut index = view.get_sender_id() + step;
-        if index == view.get_bus() {
-            index += step;
-        }
-        if (0..view.get_buses()).contains(&index) {
+        let index = if step < 0 {
+            view.get_previous_source()
+        } else {
+            view.get_next_source()
+        };
+        if view.get_send_ready() && index >= 0 {
             view.set_sender_id(index);
             view.set_send_ready(false);
             view.set_send_error("".into());
@@ -427,7 +471,7 @@ pub fn open(
         }
         let dest = view.get_bus();
         let src = view.get_sender_id();
-        if !(0..view.get_buses()).contains(&src) || src == dest {
+        if src < 0 || src == dest {
             return;
         }
         if wire
@@ -444,14 +488,40 @@ pub fn open(
             view.set_send_error("Queue full. Retry the bus send.".into());
         }
     });
+    let resizing = Rc::new(Cell::new(false));
+    let pending_resize = resizing.clone();
+    let resize = tx.clone();
+    let layout = ui.as_weak();
+    ui.on_resize_buses(move |add| {
+        let view = layout.unwrap();
+        if !view.get_connected() || (!add && view.get_bus() == 0) {
+            return;
+        }
+        if resize
+            .try_send(Signal::Resize(view.get_bus() as u32, add))
+            .is_ok()
+        {
+            pending_resize.set(true);
+            view.set_connected(false);
+            view.set_send_ready(false);
+            view.set_send_error("".into());
+            view.set_state("Updating buses".into());
+        } else {
+            view.set_progress("Queue busy. Retry the layout edit.".into());
+        }
+    });
     ui.on_select_bus(move |index| {
         let view = switch_view.unwrap();
-        if !view.get_connected() || index < 0 || index >= view.get_buses() {
+        if !view.get_connected()
+            || index < 0
+            || (index != view.get_next_bus() && index != view.get_previous_bus())
+        {
             return;
         }
         if switcher.try_send(Signal::Poll(index as u32, -1)).is_ok() {
             view.set_send_ready(false);
             view.set_send_error("".into());
+            view.set_confirm_removal(-1);
             target.set(index as u32);
             view.set_connected(false);
             view.set_state("Switching bus".into());
@@ -490,15 +560,29 @@ pub fn open(
         let Some(view) = weak.upgrade() else {
             return;
         };
-        if let Ok((reply, polling, started, bus, feed_source)) = responses.try_recv() {
+        if let Ok((reply, polling, started, bus, feed_source, resized)) = responses.try_recv() {
             if polling {
                 waiting.set(false);
+            }
+            // A poll already in flight cannot unlock the controls during an edit.
+            if resized {
+                resizing.set(false);
+            } else if resizing.get() {
+                return;
             }
             if bus != requested.get() {
                 return;
             }
             match reply {
                 Ok(snapshot) => {
+                    let bus = snapshot.bus;
+                    let [prev, next, back, ahead, first_source] = snapshot.navigation;
+                    view.set_previous_bus(prev);
+                    view.set_next_bus(next);
+                    if resized {
+                        requested.set(bus);
+                        view.set_sender_id(-1);
+                    }
                     if view.get_bus() != snapshot.bus as i32
                         || view.get_buses() != snapshot.buses as i32
                     {
@@ -506,23 +590,16 @@ pub fn open(
                         view.set_buses(snapshot.buses as i32);
                         last = None;
                     }
-                    if view.get_sender_id() < 0
-                        || view.get_sender_id() == snapshot.bus as i32
-                        || view.get_sender_id() >= snapshot.buses as i32
-                    {
-                        view.set_sender_id(if snapshot.buses <= 1 {
-                            -1
-                        } else if snapshot.bus == 0 {
-                            1
-                        } else {
-                            0
-                        });
+                    if snapshot.buses == 1 || (polling && snapshot.feed.is_none()) {
+                        view.set_sender_id(first_source);
                         view.set_send_ready(false);
                     }
                     if let Some((src, on)) = snapshot
                         .feed
                         .filter(|(src, _)| *src as i32 == view.get_sender_id())
                     {
+                        view.set_previous_source(back);
+                        view.set_next_source(ahead);
                         view.set_send_active(on);
                         view.set_send_ready(true);
                         if trace {
@@ -627,6 +704,28 @@ pub fn open(
                         }
                         last = Some(stats);
                     }
+                }
+                Err(err) if resized => {
+                    view.set_connected(true);
+                    let message = match err.kind() {
+                        std::io::ErrorKind::WouldBlock => "Routing is changing. Retry shortly.",
+                        std::io::ErrorKind::InvalidInput => {
+                            "Check the playback bus and disconnect all sends before removing a bus."
+                        }
+                        _ => "Check the current buses before retrying.",
+                    };
+                    view.set_send_error(message.into());
+                }
+                Err(err)
+                    if polling
+                        && bus != 0
+                        && err.kind() == std::io::ErrorKind::InvalidInput
+                        && connected.get() =>
+                {
+                    requested.set(0);
+                    view.set_sender_id(-1);
+                    view.set_connected(false);
+                    view.set_state("Bus removed. Returning to Main".into());
                 }
                 Err(err)
                     if feed_source.is_some()
