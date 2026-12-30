@@ -81,6 +81,65 @@ static void testWireFormat(rm::Pcm pcm) {
     assert(!rm::decode(&ext.header, decoded));
 }
 
+static void testDeviceProfiles() {
+    rm::Agreement automatic{};
+    assert(automatic.count() == rm::Profiles);
+    for (unsigned i = 0; i < rm::Profiles; ++i) {
+        const auto chosen = rm::profile(i);
+        const rm::ProfileSetting record{1, chosen.rate, chosen.channels, chosen.bits};
+        const rm::ProfileReply reply{0, REG_BINARY, sizeof(record), record};
+        for (unsigned size = 0; size < sizeof(reply); ++size) {
+            assert(!reply.apply(size, automatic));
+        }
+        assert(!reply.apply(sizeof(reply) + 1, automatic));
+        auto corrupt = reply;
+        corrupt.type = REG_DWORD;
+        assert(!corrupt.apply(sizeof(reply), automatic));
+        corrupt.type = REG_BINARY;
+        corrupt.length = sizeof(record) - 1;
+        assert(!corrupt.apply(sizeof(reply), automatic));
+        corrupt.length = sizeof(record) + 1;
+        assert(!corrupt.apply(sizeof(reply), automatic));
+        assert(automatic.advertised(i) == chosen);
+        constexpr bool orders[] = {false, true};
+        for (bool first : orders) {
+            rm::Agreement fixed{};
+            assert(reply.apply(sizeof(reply), fixed));
+            rm::Agreement restarted{};
+            assert(reply.apply(sizeof(reply), restarted));
+            assert(restarted.count() == 1 && restarted.advertised(0) == chosen);
+            assert(fixed.count() == 1 && fixed.advertised(0) == chosen);
+            assert(!fixed.advertised(1).valid() && !fixed.advertised(~0u).valid());
+            for (unsigned j = 0; j < rm::Profiles; ++j) {
+                const auto other = rm::profile(j);
+                if (j == i) continue;
+                assert(!fixed.compatible(other) && !fixed.claim(first, other));
+            }
+            assert(fixed.claim(first, chosen) && fixed.claim(!first, chosen));
+            assert(!fixed.select(record));
+            fixed.release(!first);
+            fixed.release(first);
+            assert(fixed.pcm == chosen && fixed.count() == 1);
+            const auto different = rm::profile((i + 1) % rm::Profiles);
+            assert(!fixed.claim(!first, different));
+            assert(automatic.claim(first, different));
+            assert(!automatic.select(record));
+            assert(fixed.claim(!first, chosen));
+            automatic.release(first);
+            assert(automatic.count() == rm::Profiles);
+        }
+    }
+    constexpr rm::ProfileSetting invalid[] = {
+        {0, 48000, 2, 16}, {2, 48000, 2, 16}, {1, 0, 2, 16},
+        {1, 48000, 3, 16}, {1, 48000, 1, 8}, {1, ~0u, 2, 24}
+    };
+    for (auto bad : invalid) {
+        const rm::ProfileReply reply{0, REG_BINARY, sizeof(bad), bad};
+        assert(!reply.apply(sizeof(reply), automatic));
+        assert(automatic.count() == rm::Profiles);
+    }
+}
+
 static void testProfiles() {
     static_assert(rm::profile(0) == rm::DefaultPcm);
     static_assert(!rm::profile(rm::Profiles).valid());
@@ -150,6 +209,7 @@ static void testProfiles() {
 }
 
 int main() {
+    testDeviceProfiles();
     testProfiles();
     unsigned char in[480 * DefaultStride], out[256 * DefaultStride]{};
     for (unsigned i = 0; i < sizeof(in); ++i) in[i] = static_cast<unsigned char>(1 + i % 251);

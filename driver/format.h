@@ -5,6 +5,21 @@
 // Include after the SDK or WDK kernel streaming declarations. Host tests and
 // the miniport exercise the same packed PCM parser and reply layout.
 namespace rm {
+// Fixed buffer for a KeyValuePartialInformation query. The binary payload
+// starts at byte 12. Check the outer byte count before reading any header.
+struct ProfileReply {
+    unsigned titleIndex;
+    unsigned type;
+    unsigned length;
+    ProfileSetting setting;
+
+    bool apply(unsigned bytes, Agreement& format) const {
+        return bytes == sizeof(ProfileReply) && type == REG_BINARY && length == sizeof(setting) &&
+               format.select(setting);
+    }
+};
+static_assert(sizeof(ProfileReply) == 28);
+
 inline bool decode(PKSDATAFORMAT data, Pcm& pcm) {
     if (!data || data->FormatSize < sizeof(KSDATAFORMAT) + sizeof(WAVEFORMATEX) ||
         data->MajorFormat != KSDATAFORMAT_TYPE_AUDIO ||

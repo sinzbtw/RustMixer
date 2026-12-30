@@ -44,17 +44,42 @@ constexpr Pcm profile(unsigned index) {
     return {Rates[index / (WidthCount * 2)], 2 - index % 2, Widths[(index / 2) % WidthCount]};
 }
 
+// Versioned per-device payload. Store PCM fields explicitly so a future change
+// in the published range order cannot retarget an existing cable.
+struct ProfileSetting {
+    unsigned version;
+    unsigned rate;
+    unsigned channels;
+    unsigned bits;
+};
+static_assert(sizeof(ProfileSetting) == 16);
+
 struct Agreement {
     Pcm pcm = DefaultPcm;
     unsigned ends{};
+    bool pinned{};
 
+    // Start only, before publishing either pin. Closing both ends leaves the
+    // device policy intact. An absent setting preserves first-open selection.
+    bool select(ProfileSetting setting) {
+        const Pcm candidate{setting.rate, setting.channels, setting.bits};
+        if (pinned || ends || setting.version != 1 || !candidate.valid()) return false;
+        pcm = candidate;
+        pinned = true;
+        return true;
+    }
+    unsigned count() const { return pinned ? 1u : Profiles; }
+    Pcm advertised(unsigned index) const {
+        if (index >= count()) return {};
+        return pinned ? pcm : profile(index);
+    }
     bool compatible(Pcm candidate) const {
-        return candidate.valid() && (!ends || pcm == candidate);
+        return candidate.valid() && ((!pinned && !ends) || pcm == candidate);
     }
     bool claim(bool input, Pcm candidate) {
         const unsigned bit = input ? 2u : 1u;
         if ((ends & bit) || !compatible(candidate)) return false;
-        if (!ends) pcm = candidate;
+        if (!ends && !pinned) pcm = candidate;
         ends |= bit;
         return true;
     }

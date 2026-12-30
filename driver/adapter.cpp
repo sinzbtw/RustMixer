@@ -185,9 +185,9 @@ struct Pins {
     PCCONNECTION_DESCRIPTOR link{};
     PCFILTER_DESCRIPTOR descriptor{};
 
-    void configure(bool topology, bool capture) {
-        for (unsigned i = 0; i < rm::Profiles; ++i) {
-            const auto pcm = rm::profile(i);
+    void configure(bool topology, bool capture, const rm::Agreement& format) {
+        for (unsigned i = 0; i < format.count(); ++i) {
+            const auto pcm = format.advertised(i);
             auto& range = host[i];
             rm::describe(range, pcm);
             advertised[i] = &range.DataRange;
@@ -202,7 +202,7 @@ struct Pins {
             auto& desc = pin.KsPinDescriptor;
             desc.DataFlow = (forward == (i == 0)) ? KSPIN_DATAFLOW_IN : KSPIN_DATAFLOW_OUT;
             const bool isHost = !topology && i == 0;
-            desc.DataRangesCount = isHost ? rm::Profiles : 1u;
+            desc.DataRangesCount = isHost ? format.count() : 1u;
             desc.DataRanges = isHost ? advertised : &data[i];
             desc.Category = &KSCATEGORY_AUDIO;
             if (topology && i == 0) desc.Category = capture ? &KSNODETYPE_MICROPHONE : &KSNODETYPE_SPEAKER;
@@ -232,7 +232,7 @@ public:
         pair = cable;
         pair->retain();
         capture = input;
-        pins.configure(topology, input);
+        pins.configure(topology, input, pair->cable.format);
     }
     ~Filter() override { pair->drop(); }
     STDMETHODIMP GetDescription(PPCFILTER_DESCRIPTOR* result) override {
@@ -244,9 +244,10 @@ public:
         *needed = 0;
         if (pin != 0 || !match) return STATUS_NO_MATCH;
         unsigned index = 0;
-        while (index < rm::Profiles && match != pins.advertised[index]) ++index;
-        if (index == rm::Profiles) return STATUS_NO_MATCH;
-        const auto pcm = rm::profile(index);
+        const auto& format = pair->cable.format;
+        while (index < format.count() && match != pins.advertised[index]) ++index;
+        if (index == format.count()) return STATUS_NO_MATCH;
+        const auto pcm = format.advertised(index);
         if (!rm::contains(client, pcm)) return STATUS_NO_MATCH;
         KIRQL prior;
         KeAcquireSpinLock(&pair->lock, &prior);
@@ -330,11 +331,33 @@ NTSTATUS endpoint(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources, Pair
     return status;
 }
 
+// Startup only. PortCls resolves this adapter's instance key. Read just one
+// fixed-size value before registering either filter. Never touch the service key.
+NTSTATUS loadProfile(PDEVICE_OBJECT device, rm::Agreement& format) {
+    PREGISTRYKEY key = nullptr;
+    auto status = PcNewRegistryKey(&key, nullptr, DeviceRegistryKey, KEY_QUERY_VALUE,
+                                   device, nullptr, nullptr, 0, nullptr);
+    if (!NT_SUCCESS(status)) return status;
+
+    UNICODE_STRING name = RTL_CONSTANT_STRING(L"RustMixerPcm");
+    rm::ProfileReply reply{};
+    static_assert(FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data) ==
+                  FIELD_OFFSET(rm::ProfileReply, setting));
+    ULONG bytes = 0;
+    status = key->QueryValueKey(&name, KeyValuePartialInformation, &reply, sizeof(reply), &bytes);
+    key->Release();
+    if (status == STATUS_OBJECT_NAME_NOT_FOUND) return STATUS_SUCCESS;
+    if (!NT_SUCCESS(status)) return status;
+    if (!reply.apply(bytes, format)) return STATUS_INVALID_PARAMETER;
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS NTAPI start(PDEVICE_OBJECT device, PIRP irp, PRESOURCELIST resources) {
     auto* pair = create<Pair>();
     if (!pair) return STATUS_INSUFFICIENT_RESOURCES;
     KeInitializeSpinLock(&pair->lock);
-    auto status = endpoint(device, irp, resources, pair, false);
+    auto status = loadProfile(device, pair->cable.format);
+    if (NT_SUCCESS(status)) status = endpoint(device, irp, resources, pair, false);
     if (NT_SUCCESS(status)) status = endpoint(device, irp, resources, pair, true);
     pair->drop();
     return status;

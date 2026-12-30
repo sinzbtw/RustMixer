@@ -2,7 +2,7 @@
 
 ## Local WaveRT build
 
-[Task 02.02](issues/02.02.md) uses our own [PortCls adapter](../driver/adapter.cpp). One explicitly provisioned adapter represents a cable. Its WaveRT render and capture miniports share a clock and two independent cyclic buffers. Each direction has its own topology filter and bridge connection. The first advertised profile is stereo 16-bit PCM at 48 kHz. The two pins must agree on their rate, channel count and packed sample width. The cyclic mappings use PortCls pages. The position callback advances both directions together and returns the last published offset on contention. A stopped sender supplies digital silence. The transport counts missed frames on long gaps and bounds copies by the shorter ring and 10 ms. Normal mix buses have no path to instantiate this adapter.
+[Task 02.02](issues/02.02.md) uses our own [PortCls adapter](../driver/adapter.cpp). One explicitly provisioned adapter represents a cable. Its WaveRT render and capture miniports share a clock and two independent cyclic buffers. Each direction has its own topology filter and bridge connection. In automatic mode the first advertised profile is stereo 16-bit PCM at 48 kHz. The two pins must agree on their rate, channel count and packed sample width. The cyclic mappings use PortCls pages. The position callback advances both directions together and returns the last published offset on contention. A stopped sender supplies digital silence. The transport counts missed frames on long gaps and bounds copies by the shorter ring and 10 ms. Normal mix buses have no path to instantiate this adapter.
 
 Run `./driver/build.ps1` in PowerShell 7 on a local x64 build machine with MSVC, Windows SDK 10.0.26100.0 and the pinned Microsoft WDK x64 NuGet package. Use `-Restore` to fetch the pinned archive from NuGet after reviewing the [WDK terms](https://www.nuget.org/packages/Microsoft.Windows.WDK.x64). The script verifies the package digest and NuGet signatures before extraction. Headers, objects and the unsigned development image remain under the ignored build tree. The adapter uses ExAllocatePool2, so this build targets Windows 10 version 2004 or later. Toolchain licensing is separate from the MIT source license. [WaveRT stream contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/wavert-miniport-driver).
 
@@ -10,7 +10,7 @@ The [host test](../driver/test_transport.cpp) uses synthetic patterns only. It c
 
 ### PCM agreement and offline verification
 
-Both WaveRT host pins advertise 36 discrete PCM profiles. The [shared format code](../driver/format.h) describes and parses the same Windows structures in host tests and the adapter. The [transport](../driver/transport.h) derives the cursor stride, byte rate, mapping size and transfer bound from the agreed profile.
+In automatic mode both WaveRT host pins advertise 36 discrete PCM profiles. The [shared format code](../driver/format.h) describes and parses the same Windows structures in host tests and the adapter. The [transport](../driver/transport.h) derives the cursor stride, byte rate, mapping size and transfer bound from the agreed profile.
 
 | Property | Supported choices |
 |---|---|
@@ -20,9 +20,26 @@ Both WaveRT host pins advertise 36 discrete PCM profiles. The [shared format cod
 | Cyclic mapping | Whole frames, one frame through 100 ms, up to 153,600 bytes per end |
 | Clock | Integer 100 ns ticks, fractional frame carry, common to both directions |
 
-The [data intersection handler](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iminiport-datarangeintersection) checks the advertised range, client bounds and current cable agreement before returning a size or an answer. The adapter validates PCM and extensible PCM, including sample size, block alignment, byte rate, extended length, valid bits and speaker mask. The first successful stream open reserves its direction and format under the pair lock. A conflicting format or repeated open fails before the mapping can be replaced. A peer cannot switch the clock by closing and reopening one direction. Close both streams to select another layout. The transport copies complete frames without resampling, format conversion or heap work in the position callback.
+The [data intersection handler](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iminiport-datarangeintersection) checks the advertised range, client bounds and current cable agreement before returning a size or an answer. The adapter validates PCM and extensible PCM, including sample size, block alignment, byte rate, extended length, valid bits and speaker mask. The first successful stream open reserves its direction and format under the pair lock. A conflicting format or repeated open fails before the mapping can be replaced. A peer cannot switch the clock by closing and reopening one direction. In automatic mode the next open may choose a different layout after both streams close. The transport copies complete frames without resampling, format conversion or heap work in the position callback.
 
 Local x64 release build with warnings as errors. The shared host test checked all 36 distinct profiles, PCM and extensible headers, short buffers, invalid fields, wildcard ranges, pin contention in both opening orders and reopening. For each profile it checked every copied byte through independent 83-frame and 71-frame wraps at 1,000 clock updates of 100 µs each. Frame counts matched exactly after 100 ms with no lost frames. The next 100 ms scheduling gap exercised the loss counter, silence and boundary sentinels. The native unsigned image linked and passed the build script's header and import checks. This evidence covers offline code and a local build. Windows format discovery, concurrent kernel opens, real DMA mapping, worst-case position callback time and playback in independent applications still require an authorized lab. Explicit profile selection and persistence in the provisioning UI, wider speaker layouts and floating point remain open.
+
+### Per-cable PCM selection
+
+[Adapter startup](../driver/adapter.cpp) opens the current instance's [DeviceRegistryKey](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-pcnewregistrykey) with query access before registering either endpoint. It requests a single optional value named `RustMixerPcm` via [QueryValueKey](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/portcls/nf-portcls-iregistrykey-queryvaluekey). The read runs once per adapter start, outside stream setup and position callbacks. The adapter has no setting writer.
+
+| Offset in REG_BINARY | Little-endian u32 |
+|---:|---|
+| 0 | Schema version 1 |
+| 4 | Sample rate in Hz |
+| 8 | Channels |
+| 12 | Valid bits per packed integer sample |
+
+An absent value selects automatic negotiation. A present value must be exactly 16 bytes with a supported combination. An invalid value or query failure stops startup before either filter is published. Both directions advertise the same single selection and enforce it on open even after the peer closes. Stream opens leave the saved selection alone. A future authorized provisioning manager will own changes and rollback across adapter restarts.
+
+Run `./driver/build.ps1` with the pinned local toolchain. The [host test](../driver/test_transport.cpp) applies the same [reply parser](../driver/format.h) to all 36 profiles and 2 opening orders. All 72 cases passed. Each rejected the other 35 layouts, reopened after release and restored the same record into a fresh instance while another cable used a different rate or layout. The test rejected every truncated reply, an oversized reply, incorrect type and payload size, unsupported versions, rates, channel counts and widths. The x64 build produced a 17,408-byte unsigned image. Import verification includes `PcNewRegistryKey`.
+
+Windows key lookup, persistent writes, service restart, device enumeration and application negotiation still require an authorized lab. The offline test uses in-memory responses. The local build leaves the registry and device inventory untouched.
 
 The current build does not include an INF, publication manager or signed catalog. Open checks include DMA buffer lifecycle, stable provisioned identity, property support, notification timing, live format negotiation, Windows endpoint enumeration, independent-application audio, resource attribution, security and installation tests. Record endpoint and driver overhead relative to the same user-mode graph on an authorized isolated rig. [Remaining gates](signing.md).
 

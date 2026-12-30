@@ -53,7 +53,7 @@ try {
     }
     $imports=& "$bin/dumpbin.exe" /imports $image.FullName
     if($LASTEXITCODE){throw 'Cannot inspect imports'}
-    foreach($symbol in 'PcInitializeAdapterDriver','PcAddAdapterDevice','PcRegisterSubdevice','PcRegisterPhysicalConnection'){
+    foreach($symbol in 'PcInitializeAdapterDriver','PcAddAdapterDevice','PcRegisterSubdevice','PcRegisterPhysicalConnection','PcNewRegistryKey'){
         if(!($imports -match "\s$symbol$")){throw "Missing PortCls import $symbol"}
     }
     if((Get-AuthenticodeSignature $image.FullName).Status -ne 'NotSigned'){throw 'Expected an unsigned development image'}
