@@ -1,8 +1,15 @@
-"""Review the full lockfile. Validate the one non-Windows RustSec finding against actual Cargo resolution."""
+"""Audit the full lockfile and compare platform-specific findings with actual Cargo resolution."""
 import json
 import os
 import subprocess
 import sys
+
+
+# Exact lockfile findings reviewed in SECURITY.md. Any Windows path still fails.
+REVIEWED_OUTSIDE_WINDOWS = {
+    ("RUSTSEC-2026-0724", "zbus", "5.19.0"),
+    ("RUSTSEC-2026-0740", "zbus", "5.19.0"),
+}
 
 
 def check(result, status, graph):
@@ -17,7 +24,7 @@ def check(result, status, graph):
         package = item["package"]["name"]
         version = item["package"]["version"]
         print(f"{advisory}: {package} {version}")
-        if (advisory, package, version) != ("RUSTSEC-2026-0724", "zbus", "5.19.0"):
+        if (advisory, package, version) not in REVIEWED_OUTSIDE_WINDOWS:
             raise RuntimeError("Unreviewed vulnerability in Cargo.lock")
         if package in graph:
             raise RuntimeError("D-Bus dependency entered the Windows build")

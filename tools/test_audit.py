@@ -3,18 +3,37 @@ import unittest
 from audit import check
 
 
-def fixture():
-    item = {"package": {"name": "zbus","version": "5.19.0"}, "advisory":{"id":"RUSTSEC-2026-0724"}}
-    return {"lockfile":{"dependency-count": 1}, "vulnerabilities":{"count": 1, "list":[item]}, "warnings": {}}
+def fixture(*ids):
+    findings = [
+        {"package": {"name": "zbus", "version": "5.19.0"}, "advisory": {"id": advisory}}
+        for advisory in (ids or ("RUSTSEC-2026-0724",))
+    ]
+    return {
+        "lockfile": {"dependency-count": 1},
+        "vulnerabilities": {"count": len(findings), "list": findings},
+        "warnings": {},
+    }
 
 
 class AuditTests(unittest.TestCase):
     def test_unsupported_backend_is_reported(self):
         check(fixture(), 1, {"windows", "slint"})
 
+    def test_reviewed_ids_do_not_cover_other_findings(self):
+        ids = ("RUSTSEC-2026-0724", "RUSTSEC-2026-0740")
+        check(fixture(*ids), 1, {"windows", "slint"})
+        with self.assertRaisesRegex(RuntimeError, "Unreviewed"):
+            check(fixture(*ids, "UNKNOWN"), 1, {"windows"})
+        for key, value in [("name", "slint"), ("version", "5.19.1")]:
+            data = fixture(*ids)
+            data["vulnerabilities"]["list"][1]["package"][key] = value
+            with self.assertRaisesRegex(RuntimeError, "Unreviewed"):
+                check(data, 1, {"windows"})
+
     def test_build_dependency_becomes_active(self):
-        with self.assertRaises(RuntimeError):
-            check(fixture(), 1, {"windows", "zbus"})
+        for advisory in ("RUSTSEC-2026-0724", "RUSTSEC-2026-0740"):
+            with self.subTest(advisory=advisory), self.assertRaisesRegex(RuntimeError, "Windows build"):
+                check(fixture(advisory), 1, {"windows", "zbus"})
 
     def test_unknown_or_broken_audit_blocks(self):
         for status in [0,2,101]:

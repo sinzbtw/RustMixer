@@ -14,9 +14,14 @@ Development is active on `main`. There are no supported stable releases yet. Inc
 
 ## RustSec and platform boundaries
 
-The first complete audit found [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) in zbus 5.19.0. A crafted D-Bus message can disrupt the client. The pinned i-slint-backend-winit 1.19.1 requires the 5.x line only outside Windows, Apple, WASM and Android. The advisory lists fixes starting at 6.9.0. The Windows x64 MSVC dependency tree contains no path to the affected package. Treat the current lockfile as unsafe on other platforms.
+The complete lockfile includes zbus 5.19.0. Two reviewed D-Bus findings affect this version.
 
-Audit all of Cargo.lock, including optional dependencies. CI checks advisories against cargo tree --locked on Windows x64 with all features and with none, including build, normal and dev dependencies. Only the reviewed advisory ID, package name and version on an unsupported system remain a warning. The job fails if that package enters the Windows tree, its version changes while still affected, a different vulnerability appears, a report is missing or the audit fails. Recheck when upgrading Slint or adding a target. Remove the special case after an upstream fix. Report maintenance warnings separately from active vulnerabilities.
+- [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) covers a loss of connectivity. Fixes start at 6.9.0.
+- [RUSTSEC-2026-0740](https://rustsec.org/advisories/RUSTSEC-2026-0740.html) covers loss of connectivity and memory exhaustion. Fixes start at 6.10.0.
+
+The pinned i-slint-backend-winit 1.19.1 requests zbus ^5.14.0 on targets outside Windows, Apple, WASM and Android. That requirement excludes both fixed versions. The x64 Windows MSVC graph excludes zbus in both feature sets, including build and test dependencies. Treat the current lockfile as unsafe for platforms that enable this dependency. Before expanding platform support, update the backend to a compatible patched release, resolve the lockfile and repeat the full audit.
+
+Audit all of Cargo.lock, including optional dependencies. CI checks advisories against cargo tree --locked on Windows x64 with all features and with none, including build, normal and dev dependencies. CI emits a warning for each exact reviewed ID paired with zbus 5.19.0 outside the Windows graph. The job fails if that package enters the Windows tree, its version changes while still affected, a different vulnerability appears, a report is missing or the audit fails. Recheck when upgrading Slint or adding a target. Remove the corresponding entry after an upstream fix. Report maintenance warnings separately from active vulnerabilities.
 
 Run the lab locally as a standard user. Device enumeration and peak sampling stay on the PC. CLI reports can include device names. PowerShell counter collection is opt-in. Meter levels contain no PCM. Files in measurements stay local.
 
