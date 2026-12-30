@@ -51,6 +51,12 @@ class AuditTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             check(fixture(),1,set())
 
+    def test_affected_zvariant_is_blocked_even_outside_windows(self):
+        data = fixture("RUSTSEC-2026-0741")
+        data["vulnerabilities"]["list"][0]["package"] = {"name": "zvariant", "version": "5.15.1"}
+        with self.assertRaisesRegex(RuntimeError, "Unreviewed"):
+            check(data, 1, {"windows"})
+
     def test_clean_lockfile(self):
         data = fixture()
         data["vulnerabilities"] = {"count":0,"list":[]}

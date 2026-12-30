@@ -14,6 +14,8 @@ Development is active on `main`. There are no supported stable releases yet. Inc
 
 ## RustSec and platform boundaries
 
+[RUSTSEC-2026-0741](https://rustsec.org/advisories/RUSTSEC-2026-0741.html) affects zvariant through 5.15.1. The lockfile now selects the patched 5.15.2 and zvariant_utils 4.2.1. Both retain the MIT license and require Rust 1.87. The audit test rejects the previous vulnerable version even when the target graph excludes it.
+
 The complete lockfile includes zbus 5.19.0. Two reviewed D-Bus findings affect this version.
 
 - [RUSTSEC-2026-0724](https://rustsec.org/advisories/RUSTSEC-2026-0724.html) covers a loss of connectivity. Fixes start at 6.9.0.
