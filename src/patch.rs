@@ -148,6 +148,11 @@ pub(crate) struct Patchbay {
 }
 
 impl Patchbay {
+    /// Inspect accepted slot pairs on the controller without cloning the full graph.
+    pub(crate) fn with_links<T>(&self, inspect: impl FnOnce(&[(usize, usize)]) -> T) -> T {
+        inspect(&self.book.lock().unwrap().links)
+    }
+
     pub fn connected(&self, src: usize, dst: usize) -> bool {
         self.book.lock().unwrap().links.contains(&(src, dst))
     }

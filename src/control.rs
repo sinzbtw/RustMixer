@@ -380,6 +380,33 @@ impl Control {
         self.bus_snapshot(0, extended)
     }
 
+    // Only the serialized IPC writer formats this page. Never collect a graph on the audio thread.
+    fn topology(&self, revision: u32, offset: u32) -> String {
+        use std::fmt::Write;
+        let board = self.board.lock().unwrap();
+        if (self.sequence.load(SeqCst) / 2) as u32 != revision {
+            return "routing transition".into();
+        }
+        self.patch.with_links(|links| {
+            let nodes = board.ids.len();
+            let total = nodes + links.len();
+            if total > u32::MAX as usize || offset as usize >= total {
+                return "invalid request".into();
+            }
+            let mut reply = format!("graph={revision}:{offset}:{nodes}:{}", links.len());
+            // Two decimal i32 IDs, a delimiter and a space occupy at most 22 bytes.
+            for index in (offset as usize..total).take(GRAPH_PAGE) {
+                if index < nodes {
+                    write!(reply, " {}", board.ids[index]).unwrap();
+                } else {
+                    let (src, dst) = links[index - nodes];
+                    write!(reply, " {}>{}", board.ids[src], board.ids[dst]).unwrap();
+                }
+            }
+            reply
+        })
+    }
+
     // Inspect a single crosspoint so the fixed wire bound never limits the bus count.
     fn feed(&self, dest: u32, source: u32, desired: Option<bool>) -> String {
         use crate::patch::Rejected;
@@ -487,6 +514,99 @@ impl Control {
 const MAGIC: [u8; 4] = *b"RM01";
 const REQUEST: usize = 16;
 const LIMIT: usize = 4096;
+const GRAPH_PAGE: usize = (LIMIT - 64) / 22;
+
+/// Stable bus IDs and directed stereo sends accepted together at one revision.
+#[derive(Debug, Default, PartialEq)]
+pub struct Topology {
+    pub buses: Vec<u32>,
+    pub sends: Vec<(u32, u32)>,
+}
+
+impl Topology {
+    /// Read on a client worker. A concurrent edit invalidates the entire walk.
+    pub fn fetch(pid: u32, revision: u32, buses: u32) -> Result<Self> {
+        Self::read(revision, buses, |request| send(pid, request))
+    }
+
+    fn read(
+        revision: u32,
+        buses: u32,
+        mut query: impl FnMut(Request) -> Result<String>,
+    ) -> Result<Self> {
+        let invalid = || Error::from(ErrorKind::InvalidData);
+        let mut graph = Self::default();
+        let mut unique = std::collections::HashSet::new();
+        let mut expected = None;
+        let mut offset = 0;
+        loop {
+            let wire = query(Request::Topology(revision, offset))?;
+            if wire.len() > LIMIT {
+                return Err(invalid());
+            }
+            let mut fields = wire.split_ascii_whitespace();
+            let header = fields
+                .next()
+                .and_then(|s| s.strip_prefix("graph="))
+                .ok_or_else(invalid)?;
+            let mut words = header.split(':');
+            let mut word = || {
+                words
+                    .next()
+                    .and_then(|w| w.parse::<u32>().ok())
+                    .ok_or_else(invalid)
+            };
+            let (rev, start, nodes, edges) = (word()?, word()?, word()?, word()?);
+            let total = nodes.checked_add(edges).ok_or_else(invalid)?;
+            if words.next().is_some()
+                || rev != revision
+                || start != offset
+                || nodes != buses
+                || nodes == 0
+                || nodes > i32::MAX as u32
+                || offset >= total
+                || expected.is_some_and(|n| n != total)
+            {
+                return Err(invalid());
+            }
+            expected = Some(total);
+            // Never reserve based on a peer's declared counts.
+            let end = offset.saturating_add(GRAPH_PAGE as u32).min(total);
+            for index in offset..end {
+                let field = fields.next().ok_or_else(invalid)?;
+                if index < nodes {
+                    let id = field.parse::<u32>().map_err(|_| invalid())?;
+                    if id > i32::MAX as u32
+                        || (index == 0 && id != 0)
+                        || graph.buses.last().is_some_and(|&last| id <= last)
+                    {
+                        return Err(invalid());
+                    }
+                    graph.buses.push(id);
+                } else {
+                    let (a, b) = field.split_once('>').ok_or_else(invalid)?;
+                    let endpoint = |v: &str| {
+                        let id = v.parse::<u32>().map_err(|_| invalid())?;
+                        graph.buses.binary_search(&id).map_err(|_| invalid())?;
+                        Ok::<_, Error>(id)
+                    };
+                    let pair = (endpoint(a)?, endpoint(b)?);
+                    if pair.0 == pair.1 || !unique.insert(pair) {
+                        return Err(invalid());
+                    }
+                    graph.sends.push(pair);
+                }
+            }
+            if fields.next().is_some() {
+                return Err(invalid());
+            }
+            if end == total {
+                return Ok(graph);
+            }
+            offset = end;
+        }
+    }
+}
 
 /// Reason the selected auxiliary cannot be removed. The server also validates
 /// the live graph again on confirmation, including any fade still in progress.
@@ -706,6 +826,8 @@ pub enum Request {
     Clock(u32),
     /// Destination, source and requested state. None reads a single connection.
     Feed(u32, u32, Option<bool>),
+    /// Accepted revision and flat offset into bus IDs followed by directed sends.
+    Topology(u32, u32),
     Master(u32, Edit),
     Send(u32, u32, Edit),
     Stop,
@@ -723,6 +845,7 @@ impl Request {
             Self::RemoveBus(id) => (25, id, 0),
             Self::Clock(port) => (18, port, 0),
             Self::Feed(dst, src, None) => (21, dst, src),
+            Self::Topology(revision, offset) => (26, revision, offset),
             Self::Feed(dst, src, Some(true)) => (22, dst, src),
             Self::Feed(dst, src, Some(false)) => (23, dst, src),
             Self::Master(bus, Edit::Fader(n @ 0..=1000)) => (19, bus, n),
@@ -775,6 +898,7 @@ impl Request {
             (19, bus, gain @ 0..=1000) => Some(Self::Master(bus, Edit::Fader(gain))),
             (20, bus, flag @ 0..=1) => Some(Self::Master(bus, Edit::Mute(flag != 0))),
             (21, dst, src) => Some(Self::Feed(dst, src, None)),
+            (26, revision, offset) => Some(Self::Topology(revision, offset)),
             (22, dst, src) => Some(Self::Feed(dst, src, Some(true))),
             (23, dst, src) => Some(Self::Feed(dst, src, Some(false))),
             (kind @ 0x104..=0x110, bus, packed) => Edit::decode(kind - 0x100, packed & 0xffff)
@@ -956,6 +1080,7 @@ impl Server {
             Some(Request::RemoveBus(id)) => control.resize(Some(id)),
             Some(Request::View(bus)) => control.bus_snapshot(bus, true),
             Some(Request::Feed(dst, src, on)) => control.feed(dst, src, on),
+            Some(Request::Topology(revision, offset)) => control.topology(revision, offset),
             Some(Request::Clock(port)) => control
                 .input_clock(port)
                 .unwrap_or_else(|| "invalid request".to_owned()),
@@ -1096,6 +1221,77 @@ mod tests {
         c.patch.apply(&mut m.routing, revision, ramp);
         c.applied.store(revision as u32, Release);
         revision
+    }
+
+    #[test]
+    fn topology_pages_follow_stable_ids_and_reject_partial_graphs() {
+        let count = GRAPH_PAGE + 4;
+        let c = Control::with_buses(&[1000], count).unwrap();
+        assert!(c.bind_monitor(0));
+        let (mut mixer, mut live) = c
+            .prepare(|n| {
+                crate::mix::Mixer::with_buses(&[8], n).map_err(|_| ErrorKind::InvalidData.into())
+            })
+            .unwrap();
+        let mut last = live.update(&c, &mut mixer, None, 1).unwrap();
+        let revision = Snapshot::parse(&c.resize(Some(1))).unwrap().revision;
+        last = live.update(&c, &mut mixer, last, 1).unwrap();
+        mixer.enqueue(0, None, 2, 1).unwrap();
+        mixer.render(&mut [0.; 2]).unwrap();
+        live.update(&c, &mut mixer, last, 1).unwrap();
+        let src = (count - 1) as u32;
+        let target = Snapshot::parse(&c.feed(2, src, Some(true))).unwrap();
+        assert_eq!(
+            c.topology(revision, GRAPH_PAGE as u32),
+            "routing transition"
+        );
+        assert_eq!(c.topology(target.revision, count as u32), "invalid request");
+        let mut pages = 0;
+        let graph = Topology::read(target.revision, target.buses, |request| {
+            let Some(Request::Topology(rev, offset)) = Request::decode(&request.encode()) else {
+                panic!("topology request did not round-trip");
+            };
+            let page = c.topology(rev, offset);
+            assert!(page.len() <= LIMIT);
+            pages += 1;
+            Ok(page)
+        })
+        .unwrap();
+        assert_eq!(pages, 2);
+        assert_eq!(
+            graph.buses,
+            (0..=src).filter(|&i| i != 1).collect::<Vec<_>>()
+        );
+        assert_eq!(graph.sends, [(src, 2)]);
+        assert_eq!(
+            Snapshot::parse(&c.snapshot(true)).unwrap().revision,
+            target.revision
+        );
+    }
+
+    #[test]
+    fn topology_decoder_checks_scope_counts_and_endpoints() {
+        for data in [
+            "graph=2:0:2:0 0 1",
+            "graph=1:1:2:0 0 1",
+            "graph=1:0:3:0 0 1 2",
+            "graph=1:0:2:0 1 2",
+            "graph=1:0:2:0 0 0",
+            "graph=1:0:2:0 0 2147483648",
+            "graph=1:0:2:0 0",
+            "graph=1:0:2:0 0 1 2",
+            "graph=1:0:2:1 0 2 1>2",
+            "graph=1:0:2:1 0 2 2>2",
+            "graph=1:0:2:2 0 2 0>2 0>2",
+            "graph=1:0:2:4294967295 0 1",
+            "graph=1:0:2:0:0 0 1",
+            "invalid request",
+        ] {
+            assert!(
+                Topology::read(1, 2, |_| Ok(data.to_owned())).is_err(),
+                "{data}"
+            );
+        }
     }
 
     #[test]
