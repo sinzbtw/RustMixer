@@ -277,8 +277,16 @@ On one Windows 11 x64 desktop the original process exposed zero descendant butto
 
 - In Mixer the pointer added Aux 3. The test verified two muted sends, armed removal with Space and invoked Cancel. A concurrent Main → Aux 3 CLI send disabled the armed action. After disconnect, the UI required a fresh confirmation. Selection moved through Aux 2 back to Aux 3. The pointer armed removal and Space confirmed it.
 - In Matrix, Space added Aux 4. The test went back to Aux 2, skipped retired ID 3 and selected Aux 4. It exercised pointer cancellation and confirmed by pointer after arming with Space. It checked both view headings and six accepted and applied revisions.
-- The final run produced 335,520 frames over 7.024 s with seven Main snapshots at revision 6. Service cost p99 / max was 35 / 81 µs at 10 ms. Xruns, discontinuities, gaps, timeouts, missed frames, drops and over-period events were zero.
+- The initial six-revision run produced 335,520 frames over 7.024 s with seven Main snapshots at revision 6. Service cost p99 / max was 35 / 81 µs at 10 ms. Xruns, discontinuities, gaps, timeouts, missed frames, drops and over-period events were zero.
 - The [two-window regression](../tools/mixer-session.ps1) using the same pair with `-AnalysisRate 44100 -SyncClocks` applied revision 24 in 6.111 s with 18 Main and 18 Aux 2 updates and zero xruns or discontinuities. A separate 48 kHz run accepted and applied revision 24 with 290,400 frames in 6.091 s, 51 µs p99 and 158 µs maximum service time. The over-period count was zero.
+
+### Accessible routing controls
+
+The English client exposes the destination in each output name and the input and destination on each strip. A matrix route includes its source and destination channels in words. Its tap also identifies the current fader position. The visible labels stay compact.
+
+The extended UI Automation test used two silent stereo loopbacks at 48 kHz. With the mixer connected, a CLI client set Aux 1 to 62%. The pointer selected Aux 1. The CLI changed Main to 75% and Aux 1 to 51%. Muting the Aux 1 output through its named control retained 51%. Space selected Main and the UI and IPC both showed 75%. The test checked distinct strip names, a disabled tap on a disconnected route, all four tap directions across two inputs and both cross-channel sends. It decoded the applied matrix words independently.
+
+The engine processed 478,560 frames with four Main snapshots at applied revision 16. Service p99 / maximum was 47 / 120 µs at a 10 ms period. Zero reported xruns, discontinuities, gaps, timeouts, missed frames, drops or over-period events. This short analysis run covers interleaved controller changes. Simultaneous gestures, physical controls and assistive reader behavior need separate tests.
 
 Controller tests also check removal of a monitored row after a middle ID disappears, both ends of a link and attempts during a pending graph or disconnect ramp. Live playback protection needs an authorized isolated route. Manual keyboard traversal, physical input, touch, Narrator and multiple DPI configurations remain open. The input here is directed window-event injection and UI Automation under silent load.
 

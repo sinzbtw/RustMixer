@@ -33,6 +33,7 @@ slint::slint! {
 
     component Switch inherits Rectangle {
         in property <string> label;
+        in property <string> spoken-label: root.label;
         in property <bool> active;
         in property <bool> enabled;
         in property <color> accent: #3fd8b5;
@@ -44,7 +45,7 @@ slint::slint! {
         border-width: keys.has-focus ? 2px : 1px;
         border-color: keys.has-focus ? #eff6ff : root.active ? root.accent : #405266;
         accessible-role: button;
-        accessible-label: root.label;
+        accessible-label: root.spoken-label;
         accessible-checkable: true;
         accessible-checked: root.active;
         accessible-enabled: root.enabled;
@@ -70,6 +71,30 @@ slint::slint! {
         }
     }
 
+    component RouteCell inherits VerticalLayout {
+        in property <string> path;
+        in property <string> direction;
+        in property <bool> enabled;
+        in property <bool> routed;
+        in property <bool> pre;
+        callback toggle-route();
+        callback toggle-tap();
+
+        spacing: 4px;
+        Switch {
+            label: root.direction;
+            spoken-label: root.path;
+            active: root.routed; enabled: root.enabled;
+            switch-now => {root.toggle-route();}
+        }
+        Switch {
+            label: root.pre ? @tr("Pre-fader") : @tr("Post-fader");
+            spoken-label: @tr("{}, {}", root.path, self.label);
+            active: root.pre; enabled: root.enabled && root.routed; accent: #ffca67;
+            switch-now => {root.toggle-tap();}
+        }
+    }
+
     export component EngineWindow inherits Window {
         title: @tr("RustMixer  /  Engine");
         preferred-width: 790px;
@@ -83,6 +108,7 @@ slint::slint! {
         in property <int> db: -60;
         in property <bool> connected;
         in property <int> bus;
+        private property <string> bus-name: root.bus == 0 ? @tr("Main") : @tr("Aux {}", root.bus);
         in property <int> buses: 1;
         in property <int> previous-bus: -1;
         in property <int> next-bus: -1;
@@ -150,12 +176,13 @@ slint::slint! {
                         Text {width: 82px; text: @tr("Bus gain"); color: #b6c9df; vertical-alignment: center;}
                         master := Slider {
                             minimum: 0; maximum: 1000; value: root.master-gain;
-                            enabled: root.connected; accessible-label: @tr("Selected bus output level");
+                            enabled: root.connected; accessible-label: @tr("{} output level", root.bus-name);
                             released(n) => {root.master-edit(4,round(n));}
                         }
                         Text {width: 68px; text: round(master.value) / 10 + " %"; color: #dfe9f8; vertical-alignment: center; horizontal-alignment: right;}
                         Switch {
                             width: 86px; label: root.master-muted ? @tr("Unmute") : @tr("Mute");
+                            spoken-label: @tr("{} output, {}", root.bus-name, self.label);
                             enabled: root.connected; active: root.master-muted; accent: #ff947c;
                             switch-now => { root.master-edit(5,root.master-muted ? 0 : 1); }
                         }
@@ -241,17 +268,19 @@ slint::slint! {
                             Text {width: 46px; text: @tr("Gain"); color: #b6c9df; vertical-alignment: center;}
                             fader := Slider {
                                 minimum: 0; maximum: 1000; value: row.gain;
-                                enabled: root.connected; accessible-label: @tr("Input {} gain", i + 1);
+                                enabled: root.connected; accessible-label: @tr("Input {} to {}, gain", i + 1, root.bus-name);
                                 released(n) => {root.commit(i,4,round(n));}
                             }
                             Text {width: 68px; text: round(fader.value) / 10 + " %"; color: #dfe9f8; vertical-alignment: center; horizontal-alignment: right;}
                             Switch {
                                 width: 86px; label: row.muted ? @tr("Unmute") : @tr("Mute");
+                                spoken-label: @tr("Input {} to {}, {}", i + 1, root.bus-name, self.label);
                                 enabled: root.connected; active: row.muted; accent: #ff947c;
                                 switch-now => { root.commit(i,5,row.muted ? 0 : 1); }
                             }
                             Switch {
                                 width: 64px; label: @tr("Solo"); active: row.solo; accent: #ffca67; enabled: root.connected;
+                                spoken-label: @tr("Input {} to {}, {}", i + 1, root.bus-name, self.label);
                                 switch-now => {root.commit(i,6,row.solo ? 0 : 1);}
                             }
                         }
@@ -260,56 +289,49 @@ slint::slint! {
                             Text {width: 72px; text: @tr("Balance"); color: #b6c9df; vertical-alignment: center;}
                             pan := Slider {
                                 minimum: -1000; maximum: 1000; value: row.balance;
-                                enabled: root.connected; accessible-label: @tr("Input {} balance", i + 1);
+                                enabled: root.connected; accessible-label: @tr("Input {} to {}, balance", i + 1, root.bus-name);
                                 released(n) => {root.commit(i,12,1000 + round(n));}
                             }
                             Text {
                                 width: 65px; color: #dfe9f8; horizontal-alignment: right; vertical-alignment: center;
                                 text: round(pan.value) == 0 ? @tr("C") : pan.value < 0 ? @tr("L {}",round(-pan.value/10)) : @tr("R {}",round(pan.value/10));
                             }
-                            Button {text: @tr("Center"); enabled: root.connected && row.balance != 0; clicked => {root.commit(i,12,1000);} }
+                            Button {text: @tr("Center"); accessible-label: @tr("Input {} to {}, center balance", i + 1, root.bus-name); enabled: root.connected && row.balance != 0; clicked => {root.commit(i,12,1000);} }
                             Switch {
                                 width: 75px; label: @tr("Invert"); active: row.inverted; enabled: root.connected;
+                                spoken-label: @tr("Input {} to {}, {}", i + 1, root.bus-name, self.label);
                                 switch-now => {root.commit(i,7,row.inverted ? 0 : 1);}
                             }
                         }
                         if root.matrix: HorizontalLayout {
                             spacing: 7px;
-                            VerticalLayout {
-                                spacing: 4px;
-                                Switch {label: @tr("L → L"); active: row.ll; enabled: root.connected; switch-now => {root.commit(i,8,row.ll ? 0 : 1);} }
-                                Switch {
-                                    label: row.pre-ll ? @tr("Pre-fader") : @tr("Post-fader");
-                                    active: row.pre-ll; enabled: root.connected && row.ll; accent: #ffca67;
-                                    switch-now => {root.commit(i,13,row.pre-ll ? 0 : 1);}
-                                }
+                            RouteCell {
+                                path: @tr("Input {} to {}, {}", i + 1, root.bus-name, @tr("Left to left"));
+                                direction: @tr("L → L");
+                                enabled: root.connected; routed: row.ll; pre: row.pre-ll;
+                                toggle-route => {root.commit(i,8,row.ll ? 0 : 1);}
+                                toggle-tap => {root.commit(i,13,row.pre-ll ? 0 : 1);}
                             }
-                            VerticalLayout {
-                                spacing: 4px;
-                                Switch {label: @tr("R → L"); active: row.rl; enabled: root.connected; switch-now => {root.commit(i,9,row.rl ? 0 : 1);} }
-                                Switch {
-                                    label: row.pre-rl ? @tr("Pre-fader") : @tr("Post-fader");
-                                    active: row.pre-rl; enabled: root.connected && row.rl; accent: #ffca67;
-                                    switch-now => {root.commit(i,14,row.pre-rl ? 0 : 1);}
-                                }
+                            RouteCell {
+                                path: @tr("Input {} to {}, {}", i + 1, root.bus-name, @tr("Right to left"));
+                                direction: @tr("R → L");
+                                enabled: root.connected; routed: row.rl; pre: row.pre-rl;
+                                toggle-route => {root.commit(i,9,row.rl ? 0 : 1);}
+                                toggle-tap => {root.commit(i,14,row.pre-rl ? 0 : 1);}
                             }
-                            VerticalLayout {
-                                spacing: 4px;
-                                Switch {label: @tr("L → R"); active: row.lr; enabled: root.connected; switch-now => {root.commit(i,10,row.lr ? 0 : 1);} }
-                                Switch {
-                                    label: row.pre-lr ? @tr("Pre-fader") : @tr("Post-fader");
-                                    active: row.pre-lr; enabled: root.connected && row.lr; accent: #ffca67;
-                                    switch-now => {root.commit(i,15,row.pre-lr ? 0 : 1);}
-                                }
+                            RouteCell {
+                                path: @tr("Input {} to {}, {}", i + 1, root.bus-name, @tr("Left to right"));
+                                direction: @tr("L → R");
+                                enabled: root.connected; routed: row.lr; pre: row.pre-lr;
+                                toggle-route => {root.commit(i,10,row.lr ? 0 : 1);}
+                                toggle-tap => {root.commit(i,15,row.pre-lr ? 0 : 1);}
                             }
-                            VerticalLayout {
-                                spacing: 4px;
-                                Switch {label: @tr("R → R"); active: row.rr; enabled: root.connected; switch-now => {root.commit(i,11,row.rr ? 0 : 1);} }
-                                Switch {
-                                    label: row.pre-rr ? @tr("Pre-fader") : @tr("Post-fader");
-                                    active: row.pre-rr; enabled: root.connected && row.rr; accent: #ffca67;
-                                    switch-now => {root.commit(i,16,row.pre-rr ? 0 : 1);}
-                                }
+                            RouteCell {
+                                path: @tr("Input {} to {}, {}", i + 1, root.bus-name, @tr("Right to right"));
+                                direction: @tr("R → R");
+                                enabled: root.connected; routed: row.rr; pre: row.pre-rr;
+                                toggle-route => {root.commit(i,11,row.rr ? 0 : 1);}
+                                toggle-tap => {root.commit(i,16,row.pre-rr ? 0 : 1);}
                             }
                         }
                         Text {

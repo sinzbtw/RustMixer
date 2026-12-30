@@ -185,7 +185,52 @@ try {
     Activate 'Mixer' toggle
     Check-View 'Input strips'
     $null=Check-Row 0 3 6
-    'Layout controls reached revision 6'
+    $null=Wait-Button 'Main output, Mute'
+    $null=Wait-Button 'Input 1 to Main, Mute'
+    $null=Wait-Button 'Input 2 to Main, Solo'
+    $null=Wait-Button 'Input 1 to Main, Invert'
+
+    # A second controller edits the selected bus and then a different bus.
+    $null=& $engine bus-gain $server.Id 1 620
+    if($LASTEXITCODE){throw 'Aux level failed'}
+    Activate 'Next bus' pointer
+    $null=Wait-Button 'Aux 1 output, Mute'
+    $null=Wait-Button 'Input 2 to Aux 1, Solo'
+    $null=& $engine bus-gain $server.Id 0 750
+    if($LASTEXITCODE){throw 'Main level failed'}
+    $null=& $engine bus-gain $server.Id 1 510
+    if($LASTEXITCODE){throw 'Second Aux level failed'}
+    Activate 'Aux 1 output, Mute' toggle
+    $null=Wait-Button 'Aux 1 output, Unmute'
+    if((Check-Row 1 3 10) -notmatch ' master=1534 '){throw 'Lost Aux level while muting'}
+    Check-View '51 %'
+    Activate 'Previous bus' space
+    $null=Wait-Button 'Main output, Mute'
+    if((Check-Row 0 3 10) -notmatch ' master=750 '){throw 'Changed the wrong output'}
+    Check-View '75 %'
+    Activate 'Matrix' toggle
+    $null=Wait-Button 'Input 1 to Main, Left to left'
+    $null=Wait-Button 'Input 2 to Main, Right to left, Post-fader' $false
+    Activate 'Input 1 to Main, Left to left, Post-fader' toggle
+    $null=Wait-Button 'Input 1 to Main, Left to left, Pre-fader'
+    $null=Wait-Button 'Input 2 to Main, Left to left, Post-fader'
+    Activate 'Input 2 to Main, Right to left' toggle
+    Activate 'Input 2 to Main, Right to left, Post-fader' toggle
+    Activate 'Input 2 to Main, Left to right' toggle
+    Activate 'Input 2 to Main, Left to right, Post-fader' toggle
+    Activate 'Input 2 to Main, Right to right, Post-fader' toggle
+    $matrix=Check-Row 0 3 16
+    if($matrix -notmatch 'strips=\[([0-9a-f]+):[0-9a-f]+, ([0-9a-f]+):'){
+        throw 'Missing matrix words'
+    }
+    $first=[Convert]::ToUInt32($Matches[1],16)
+    $second=[Convert]::ToUInt32($Matches[2],16)
+    # The wire format XORs route bits with the default stereo diagonal.
+    if(($first -shr 28) -ne 1 -or ($second -shr 28) -ne 14 -or
+       (($first -shr 13) -band 15) -ne 0 -or (($second -shr 13) -band 15) -ne 6){
+        throw 'Matrix direction or tap changed on the wrong input'
+    }
+    'Layout, bus selection and matrix controls reached revision 16'
 }
 finally {
     if(!$server.HasExited){$null=& $engine stop $server.Id}
@@ -194,10 +239,10 @@ finally {
 }
 if($client.ExitCode -or $server.ExitCode){throw 'Unexpected process exit'}
 $stats=Get-Content "$folder/engine.txt" -Raw
-if($stats -notmatch 'xruns=0 discontinuities=0 revision=6 applied=6 ' -or
+if($stats -notmatch 'xruns=0 discontinuities=0 revision=16 applied=16 ' -or
     $stats -notmatch 'timeouts: 0,' -or $stats -notmatch 'gaps: 0,' -or
     $stats -notmatch 'missed: 0,' -or $stats -notmatch 'dropped: 0,' -or
     $stats -notmatch 'service_over_period: 0 \}'){throw 'Review service quality'}
-$seen=@(Get-Content $trace | Where-Object {$_ -match '^engine_frames=\d+ applied=6 master=1000 ipc_us=\d+$'})
+$seen=@(Get-Content $trace | Where-Object {$_ -match '^engine_frames=\d+ applied=16 master=750 ipc_us=\d+$'})
 if(!$seen.Count){throw 'Main view did not receive the last revision'}
-"UI snapshots on Main at revision 6: $($seen.Count)"
+"UI snapshots on Main at revision 16: $($seen.Count)"

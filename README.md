@@ -64,6 +64,8 @@ Select **Mixer** to adjust input gain, balance, polarity, Mute and Solo. Mute pr
 
 To build a second mix, add `--aux` to the analysis command. Repeat it for more stereo buses. Use the arrows above the meter to select **Main** or **Aux 1** in either view. Each auxiliary send starts muted. Set its gain and then unmute it. Solo affects only the selected bus. [Bus commands and verification](docs/engine.md#independent-stereo-buses).
 
+Windows UI Automation identifies each strip by input and destination bus. Matrix controls also name the source and destination channels and the pre/post-fader position. [Control checks](docs/engine.md#accessible-routing-controls).
+
 Use **+ Aux** to add a muted bus while the engine runs. Disconnect its bus sends in both directions before choosing **Remove** and **Confirm**. Main and the selected playback bus stay available. Removing a bus preserves the IDs of the others. [Live bus commands and checks](docs/engine.md#editing-buses-during-playback).
 
 **Linked** means the bus still has a send. **Monitor** marks the playback destination. Choose **Cancel** to keep a bus after starting removal. Use Space on a focused button. Windows UI Automation exposes the bus name, availability and confirmation action in both Mixer and Matrix. [Interaction tests and memory cost](docs/engine.md#slint-access-checks).
