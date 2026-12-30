@@ -36,4 +36,6 @@ Each of the [29 tasks](backlog.md) includes checks and labels. Numbering follows
 
 Carry 01.01–01.03 forward while implementing [the Windows driver](issues/02.02.md), [real-time routing](issues/03.01.md) and [the mixer](issues/04.01.md). Exercise routing with current hardware and internal buses. Verify the driver with local builds and offline checks. Require separate permission for lab installation and system changes. Track signing in [02.01](issues/02.01.md) alongside development.
 
+Measure [aggregate memory](performance.md) at each stage and record target misses. Schedule the main memory optimization work after feature implementation and integration. Keep the full feature set, accessibility, UI quality, stability and architecture intact.
+
 Finish one verifiable change at a time. Record evidence in its Issue and close only after checking every criterion. Keep unfinished acceptance items open. Start the 1/24/72 h tests on pinned builds as background work. Preserve partial observations. Repeat a failed run when there is a concrete change in implementation, instrumentation or bench conditions. After equivalent retries without new evidence, record the obstacle, last result and resumption trigger in the [register](open.md) and switch to an independent task. Keep the complete feature set and final performance limits.

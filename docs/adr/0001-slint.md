@@ -6,7 +6,7 @@ The constraints are native windows on Microsoft Windows, independent operation o
 
 - Keep the engine and control API independent of Slint. The UI can exit completely. The model shows the latest revisioned state. The prototype still reads peak levels directly. Moving to engine telemetry must keep UI calls outside the audio callback.
 - Prefer [ListView](https://docs.slint.dev/latest/docs/slint/reference/std-widgets/views/listview/) for variable strip counts, shared data across detached windows and visibility events in place of constant repainting. A hidden window stops polling. The tray retains a shell handler.
-- Apply §19 and the [protocol](../performance.md) to all processes and the driver together. High WS and p99 require Slint profiling and removal of redundant work. Release requires the full feature set and accessibility, including HiDPI, keyboard navigation and multiple monitors.
+- Apply §19 and the [protocol](../performance.md) to all processes and the driver together. Track WS, Private WS and Private Bytes separately. Monitor p99 responsiveness throughout implementation. Focus memory optimization after feature integration and retain the UI architecture and quality. Release requires the full feature set and accessibility, including HiDPI, keyboard navigation and multiple monitors.
 - UI code stays under GPL-3.0-only. A separate [license review](../licensing.md) gates public distribution.
 
 ## Localization

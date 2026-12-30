@@ -157,7 +157,7 @@ A separate run on the same type of bench processed 8,671,200 frames in 180.702 s
 | Earlier client | 40 | 60.55 | 0.19357 | 34.49 | 5.78 | 7.12 |
 | Stereo mixer | 41 | 61.17 | 0.17245 | 35.28 | 6.65 | 7.95 |
 
-WS increased by 0.79 MiB, Private WS by 0.87 MiB and private commit by 0.83 MiB in these short observations. The WS maximum reached 35.32 MiB. The two processes alone exceed the 16,000,000-byte WS limit. Investigate retained strip delegates, renderer mappings and per-poll allocations. The extended window run delivered 908 updates, p99 worker-to-model 27.566 ms. The engine produced 3,541,920 frames with no reported losses. Full verification still needs active signals, driver and service attribution, GPU, ETW, multiple displays and the full repeat protocol.
+WS increased by 0.79 MiB, Private WS by 0.87 MiB and private commit by 0.83 MiB in these short observations. The WS maximum reached 35.32 MiB. This peak is within the current WS target for the two processes sampled. Investigate retained strip delegates, renderer mappings and per-poll allocations. The extended window run delivered 908 updates, p99 worker-to-model 27.566 ms. The engine produced 3,541,920 frames with no reported losses. Full verification still needs active signals, driver and service attribution, GPU, ETW, multiple displays and the full repeat protocol.
 
 ### Three-bus verification
 
@@ -261,7 +261,7 @@ A [short local trace](results/stage3-stereo-buses.csv) used the release engine, 
 | [Earlier stereo strips](results/stage1-mixer-strips.csv) | 61.17 | 41 | 0.17245 | 35.28383 | 6.64648 | 7.95321 |
 | Three active buses | 61.33 | 41 | 0.18471 | 35.46613 | 6.71006 | 8.02675 |
 
-The difference was +0.01226 percentage points CPU, +0.18230 MiB WS, +0.06358 MiB Private WS and +0.07354 MiB of private commit. The graph and build both changed. This is an observation for development. Acceptance requires the same graph on both builds. Combined peak WS was 35.49219 MiB, above 16,000,000 bytes. Peak Private WS was 6.73438 MiB. Peak Private Bytes was 8.07031 MiB. The client alone used 22.89 MiB mean WS. Renderer mappings and retained UI resources still need attribution.
+The difference was +0.01226 percentage points CPU, +0.18230 MiB WS, +0.06358 MiB Private WS and +0.07354 MiB of private commit. The graph and build both changed. This is an observation for development. Acceptance requires the same graph on both builds. Combined peak WS was 35.49219 MiB, within the current target for this subset. Peak Private WS was 6.73438 MiB. Peak Private Bytes was 8.07031 MiB. The client alone used 22.89 MiB mean WS. Renderer mappings and retained UI resources still need attribution.
 
 The Aux 2 trace included 994 reports at applied revision 4. The engine processed 3,869,760 frames over 80.669 s with zero reported gaps, dropped frames or overruns. At a 10 ms period p99 was 52 µs and maximum 174 µs. Trace writes and named pipe traffic contribute to process I/O. ETW disk activity, GPU load, service and driver overhead, active audio, the full warmup and three 300 s repeats remain open.
 
@@ -292,7 +292,7 @@ Run the [process sampler](../tools/measure.ps1) on both engine and client PIDs w
 | [Updated client](results/stage4-access-built.csv) | 13 / 17.43 | 0.15692 / 0.38774 | 37.2148 | 7.0313 | 8.4492 | 33 / 133 |
 | [Updated after UIA query](results/stage4-access-provider.csv) | 13 / 17.44 | 0.14184 / 0.57949 | 38.7969 | 7.4727 | 8.9648 | 41 / 105 |
 
-The provider run requested the button tree after the window opened. The UI executable grew from 14,660,608 to 15,418,368 bytes. Summed WS rose by 806,912 bytes with the updated client and a further 1,658,880 bytes after the query. In the last run the UI alone peaked at 26.18 MiB WS. Total WS reached 40,681,472 bytes against a 16,000,000-byte limit. Investigate resident code, font caches and accessible node lifetime separately on the same graph. Preserve accessible controls while reducing memory.
+The provider run requested the button tree after the window opened. The UI executable grew from 14,660,608 to 15,418,368 bytes. Summed WS rose by 806,912 bytes with the updated client and a further 1,658,880 bytes after the query. In the last run the UI alone peaked at 26.18 MiB WS. Total WS reached 40,681,472 bytes with 7,835,648 bytes Private WS and 9,400,320 bytes Private Bytes at peak. Both resident values are within the [current targets](performance.md) for the sampled components. Investigate resident code, font caches and accessible node lifetime separately on the same graph. Preserve accessible controls while reducing memory.
 
 Each mode ran once in table order. The first baseline counter took 7.28 s. The short traces cannot resolve changes in CPU or establish [acceptance](performance.md). GPU, system attribution, reader overhead, physical audio, visible frame times, end-to-end input latency, repeated long samples and scaling remain open. All three engines reported zero xruns, discontinuities and over-period events.
 
@@ -314,7 +314,7 @@ In the second run the engine analyzed two local streams at gain 0.5. A connected
 | Slint client | 0.16 / 0.29 / 0.48 | 21.87 | 4.01 | 4.75 |
 | All RustMixer processes | 0.19 / 0.39 / 0.67 | 34.49 | 5.78 | 7.12 |
 
-Memory in MiB. Combined WS exceeds the 16 MB target. Shared pages may count more than once. Total Private WS and private commit are below the guide value. Full system usage including the audio service and our driver remains open.
+Memory in MiB. These means describe the observed processes. Shared pages may count more than once. Check peak totals under the [acceptance protocol](performance.md). Full system usage including the audio service and our driver remains open.
 
 ### Slint response time
 

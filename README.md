@@ -87,6 +87,8 @@ cargo test --release --locked --all-features
 
 GitHub Actions runs automated checks on standard hosted runners. We measure RustMixer on local Windows hardware with a fixed routing graph. The [performance protocol](docs/performance.md) sets targets for the whole application, including CPU, memory, GPU, round-trip latency, channel scaling and uninterrupted operation.
 
+Across all RustMixer components, the Working Set target is 48 MB with a 64 MB maximum. The Private Working Set target is 24 MB with a 32 MB maximum. We measure Private Bytes separately. We track memory throughout development and focus on optimization after feature integration, preserving functionality, accessibility, interface quality, stability and architecture.
+
 ## Project resources
 
 We use English for development, documentation and public discussions. We maintain both README versions together.

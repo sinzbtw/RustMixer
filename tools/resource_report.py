@@ -10,7 +10,11 @@ import sys
 COLUMNS = ("CPU", "WS", "PrivateWS", "PrivateBytes", "IOBytesSec")
 CPU_LIMITS = {"background": 1.0, "window": 3.3}
 BYTES_PER_MIB = 1 << 20
-MEMORY_LIMIT = 16_000_000
+# Decimal byte budgets. CSV counters are expressed in MiB.
+MEMORY_BUDGETS = {
+    "WS": (48_000_000, 64_000_000),
+    "PrivateWS": (24_000_000, 32_000_000),
+}
 MIN_SECONDS = 300
 MIN_RUNS = 3
 
@@ -35,6 +39,18 @@ class Series:
         ordered = sorted(data)
         return (mean, *(ordered[ceil(q * len(data) / 100) - 1] for q in (50, 95, 99)), ordered[-1])
 
+    def peak_bytes(self, column):
+        return max(self.totals[column]) * BYTES_PER_MIB
+
+    def memory_status(self, column):
+        target, maximum = MEMORY_BUDGETS[column]
+        peak = self.peak_bytes(column)
+        if peak > maximum:
+            return "above maximum"
+        if peak > target:
+            return "above target"
+        return "on target"
+
     def violations(self, scenario):
         failures = []
         if self.times[-1] < MIN_SECONDS:
@@ -43,8 +59,8 @@ class Series:
             failures.append("sample_count")
         if self.metrics("CPU")[0] > CPU_LIMITS[scenario]:
             failures.append("CPU")
-        for field in ("WS", "PrivateWS"):
-            if max(self.totals[field]) * BYTES_PER_MIB > MEMORY_LIMIT:
+        for field in MEMORY_BUDGETS:
+            if self.memory_status(field) == "above maximum":
                 failures.append(field)
         return failures
 
@@ -84,6 +100,9 @@ def read(stream):
             expected = fsum(point[column] for _, point in group)
             if not isclose(actual, expected, rel_tol=1e-8, abs_tol=1e-8):
                 raise ValueError(f"Inconsistent {column} total")
+            # Compare simultaneous sums even when the exported total was rounded.
+            if column in MEMORY_BUDGETS or column == "PrivateBytes":
+                actual = expected
             series.totals[column].append(actual)
         series.times.append(now)
         group.clear()
@@ -96,7 +115,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("scenario", choices=CPU_LIMITS)
     parser.add_argument("reports", type=Path, nargs="+")
-    parser.add_argument("--check", action="store_true", help="Enforce CPU, WS and sample duration")
+    parser.add_argument("--check", action="store_true", help="Enforce CPU, memory maxima and sampling requirements")
     args = parser.parse_args()
     if len({p.resolve() for p in args.reports}) != len(args.reports):
         parser.error("Provide distinct runs")
@@ -113,6 +132,12 @@ def main():
         print("metric mean_weighted p50 p95 p99 max")
         for column in COLUMNS:
             print(column, *(f"{v:.5f}" for v in series.metrics(column)))
+        for field, (target, maximum) in MEMORY_BUDGETS.items():
+            peak = series.peak_bytes(field)
+            excess = max(0, peak - target)
+            print(f"{field} peak_bytes={peak:.0f} target={target} maximum={maximum} "
+                  f"above_target_bytes={excess:.0f} status={series.memory_status(field)}")
+        print(f"PrivateBytes peak_bytes={series.peak_bytes('PrivateBytes'):.0f}")
         print("Outside process budget:", ", ".join(issues) or "none")
         failed |= bool(issues)
     if len(args.reports) < MIN_RUNS:

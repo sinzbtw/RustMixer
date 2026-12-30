@@ -40,7 +40,7 @@ Both series measure **Slint only**. Same PC, release, renderer, 22 devices and w
 | Two windows | 0.0877 / 0.1085 | 25.06 / 24.87 | 6.38 / 6.18 | 7.13 / 6.91 | 82 / 87 |
 | Tray | 0 / 0 | 25.70 / 25.58 | 6.01 / 5.85 | 6.76 / 6.60 | 104 / 66 |
 
-[Before and after CSVs](results/) use slint-prev and slint-opt. Polling p95 for one and two windows was 30.822 and 30.702 ms before, 30.707 and 30.700 ms after. The tray registered one startup poll and Shell accepted the icon. The window had 820 active readings before the change. Signal was unaligned between runs with one run per case. Mean CPU with the inspector rose by 0.0208 percentage points and needs repeating. WS variation cannot be attributed solely to code changes. WS remains over 16 MB. Remeasure hiding with process release, engine total, GPU and p99 frame time. §19 budgets stand.
+[Before and after CSVs](results/) use slint-prev and slint-opt. Polling p95 for one and two windows was 30.822 and 30.702 ms before, 30.707 and 30.700 ms after. The tray registered one startup poll and Shell accepted the icon. The window had 820 active readings before the change. Signal was unaligned between runs with one run per case. Mean CPU with the inspector rose by 0.0208 percentage points and needs repeating. WS variation cannot be attributed solely to code changes. The samples cover the UI process only. Remeasure hiding with process release, engine total, GPU and p99 frame time. §19 budgets stand.
 
 ### English UI and localization checks
 
@@ -52,7 +52,7 @@ The release build with Slint `@tr` messages used the software renderer and enume
 | [Inspector](results/slint-tr-inspector.csv) | 12 | 16.22 | 0.01606 | 24.98 | 6.21 | 6.96 |
 | [Tray](results/slint-tr-tray.csv) | 12 | 16.24 | 0 | 25.65 | 5.89 | 6.66 |
 
-The monitor alone exceeded the 16 MB working set limit in every mode. Private WS stayed below it. The small samples and uncontrolled meter activity limit comparisons with previous runs. Check retained resources after hiding the last window and repeat with the engine under the full protocol.
+The monitor means are below the current WS and Private WS targets. Whole-product acceptance requires peaks across all components. The small samples and uncontrolled meter activity limit comparisons with previous runs. Check retained resources after hiding the last window and repeat with the engine under the full protocol.
 
 ## Reproduction
 

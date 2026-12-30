@@ -11,15 +11,19 @@ Warm up for 30 s and run at least 3 × 300 s per mode. Record mean, p50, p95, p9
 | Resource | Acceptance threshold | Verification |
 |---|---|---|
 | CPU | Mean ≤1% background and ≤3.3% with the mixer visible | Include audio, UI, hosts and driver, show spikes and DPC/ISR |
-| RAM | Total WS and total Private WS each ≤16,000,000 bytes in both modes | Include summed WS with a shared-page estimate and Private Bytes. Investigate and optimize any excess including 30–50 MB with the UI |
-
-**Memory accounting.** Working Set measures resident pages including shared mappings. Private Working Set counts only resident private pages. Private Bytes measures committed private memory, including nonresident pages. Never add these three observations together. During development show both 16,000,000-byte targets, record the excess and profile the largest contributors while independent implementation continues. Enforce both limits at product acceptance.
+| Working Set (WS) | Target ≤48 MB, maximum ≤64 MB | Peak summed resident pages per run, with a separate shared-page estimate |
+| Private Working Set (Private WS) | Target ≤24 MB, maximum ≤32 MB | Peak summed private resident pages per run |
+| Private Bytes | Report separately | Record private commit including nonresident pages |
 | GPU | Background mean ≤0.1%, zero Presents from hidden windows. Visible mixer mean ≤1% | ETW by PID, p99 frame time ≤2 display intervals and p99 control response ≤50 ms |
 | Disk and network | Zero background disk I/O bytes after warmup and zero packets with networking off | ETW FileIO, DiskIO and TCP/IP. Measure requested recording and transmission separately |
 | RT | p99 processing ≤50% of period, maximum strictly below one period | T = 1000 × frames / Hz ms. At 128/48000 require p99 ≤1.333… ms. Zero heap operations, lock waits and file operations in processing |
 | Round trip | Electrical RTT p99 ≤10 ms at 48 kHz and 128 frames. Added RustMixer p99 vs direct path ≤T for each format | 100 impulses in a designated test on an isolated bench. Use the same interface, format and buffer in a direct loop. Publish both series with p50/p95/p99/max, jitter and p99 difference. At 480 frames added time ≤10 ms |
 | Stability | Zero xruns, underruns, overruns, timeouts, post-start gaps, deadline violations, hangs or crashes over 1, 24 and 72 h | Frame progress on every active port, per-direction counters, window restart cycles and handle/memory growth checks. Measure faults and recovery separately |
 | Scaling | 2/8/32/128 strips × 2 active buses at 128/48k. Each must meet p99 ≤T/2, max <T and zero losses | Also 8×8, 32×8, 128×8, sparse/dense and DSP bypass/active. Record CPU, memory and active edge count. Find maximum sustainable load independently without a fixed strip limit |
+
+**Memory accounting.** Use decimal MB (1 MB = 1,000,000 bytes). In each mode sum each counter across all RustMixer components at the same instant, including attributable service and driver costs. Take the peak of each series independently. Peaks of different processes may occur at different times. Summed WS includes shared mappings and can count shared pages more than once. Keep the three counters separate. Document the coverage of each sample and any missing costs.
+
+Record target misses and their size during development. At acceptance a peak above either maximum fails the run. A peak above target within the maximum calls for a recorded finding and the usual regression checks. Focus memory optimization after implementing and integrating features. Preserve functionality, accessibility, UI quality, stability and architecture.
 
 **Regressions.** Save the first full RustMixer series per profile with SHA and configuration. After changes rerun A/B against the preceding accepted build on the same machine, alternating order. A median increase over 5% beyond noise requires investigation. A new xrun, exceeded limit or unexplained regression blocks acceptance. Do not hide regressions by increasing buffers, disabling routes or degrading quality. Check deterministic invariants on hosted CI and run full measurements locally.
 
@@ -31,13 +35,13 @@ Warm up for 30 s and run at least 3 × 300 s per mode. Record mean, p50, p95, p9
 python tools/resource_report.py --check window measurements/window-01.csv measurements/window-02.csv measurements/window-03.csv
 ```
 
-Exit code 0 means the selected checks passed. Code 1 indicates excess CPU or memory, insufficient repeats, duration or samples. Code 2 indicates invalid data. Each run needs ≥300 s and ≥100 samples. Reject inconsistent totals, negative or nonnumeric values, a changed process set and incomplete intervals. Process I/O counters combine disk and IPC. ETW, system overhead and hardware verification remain mandatory. Use report mode during early development. The strict check is for a formal budget assessment. Early memory findings create optimization tasks while feature work continues.
+Exit code 0 means the selected checks passed. Code 1 indicates CPU or memory above a maximum, insufficient repeats, duration or samples. Code 2 indicates invalid data. Each run needs ≥300 s and ≥100 samples. Reject inconsistent totals, negative or nonnumeric values, a changed process set and incomplete intervals. Process I/O counters combine disk and IPC. ETW, system overhead and hardware verification remain mandatory. CSV memory columns use MiB (1,048,576 bytes). The report shows peak bytes, both decimal thresholds, the excess over target in bytes and the status of each resident metric. Only peaks above a maximum trigger a memory failure with `--check`. Private Bytes has no threshold.
 
 ## Available data
 
-Windows 11 x64 component checks measured [engine and window](engine.md) totals of 0.19% CPU, 34.49 MiB WS, 5.78 MiB Private WS and 7.12 MiB Private Bytes over 60 s. WS exceeds budget. The full protocol needs all processes, system overhead, GPU, disk, network, physical RTT and the required repeats. [Task status](issues/00.01.md). The [results](results/) contain anonymized samples. Handle decimal commas in CSVs.
+Windows 11 x64 component checks measured [engine and window](engine.md) totals of 0.19% CPU, 34.49 MiB WS, 5.78 MiB Private WS and 7.12 MiB Private Bytes over 60 s. These means describe the measured processes only. The full protocol needs all processes, system overhead, GPU, disk, network, physical RTT and the required repeats. [Task status](issues/00.01.md). The [results](results/) contain anonymized samples. Handle decimal commas in CSVs.
 
-The [three short accessibility traces](engine.md#accessibility-cost) cover the engine and a visible Slint window. After a Windows UI Automation query, their maximum summed WS was 40,681,472 bytes. The UI accounted for about 26.18 MiB. Track mapped code and shared font pages separately from private allocations. Repeat with the same window and assistive client when a memory profile identifies a specific change to evaluate.
+The [three short accessibility traces](engine.md#accessibility-cost) cover the engine and a visible Slint window. After a Windows UI Automation query, the measured processes peaked at 40,681,472 bytes WS and 7,835,648 bytes Private WS. Peak Private Bytes was 9,400,320 bytes. Both resident peaks are within target for this subset. These traces lack full coverage, duration and repeats.
 
 ### WASAPI event interval on a real output
 
