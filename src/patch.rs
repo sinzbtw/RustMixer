@@ -152,6 +152,16 @@ impl Patchbay {
         self.book.lock().unwrap().links.contains(&(src, dst))
     }
 
+    /// Controller only. A retiring edge still carries audio until its ramp settles.
+    pub fn references(&self, bus: usize) -> bool {
+        self.book
+            .lock()
+            .unwrap()
+            .links
+            .iter()
+            .any(|&(a, b)| a == bus || b == bus)
+    }
+
     /// Called only by the serialized IPC writer sharing the strip revision.
     pub fn edit(
         &self,

@@ -37,6 +37,8 @@ Exit code 0 means the selected checks passed. Code 1 indicates excess CPU or mem
 
 Windows 11 x64 component checks measured [engine and window](engine.md) totals of 0.19% CPU, 34.49 MiB WS, 5.78 MiB Private WS and 7.12 MiB Private Bytes over 60 s. WS exceeds budget. The full protocol needs all processes, system overhead, GPU, disk, network, physical RTT and the required repeats. [Task status](issues/00.01.md). The [results](results/) contain anonymized samples. Handle decimal commas in CSVs.
 
+The [three short accessibility traces](engine.md#accessibility-cost) cover the engine and a visible Slint window. After a Windows UI Automation query, their maximum summed WS was 40,681,472 bytes. The UI accounted for about 26.18 MiB. Track mapped code and shared font pages separately from private allocations. Repeat with the same window and assistive client when a memory profile identifies a specific change to evaluate.
+
 ### WASAPI event interval on a real output
 
 Ran `./target/release/periods.exe 60` in shared event loopback on the current eConsole output. The stream ran independently of the UI. Buffer allocation was 1,056 frames at 48 kHz. Over 60 s, 6,000 packets carried 2,880,000 frames, averaging 480 frames per packet. No SILENT flags, gaps after the first packet, timestamp errors or 100 ms waits. The client released every packet without reading through the PCM pointer.

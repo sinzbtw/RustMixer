@@ -66,6 +66,8 @@ To build a second mix, add `--aux` to the analysis command. Repeat it for more s
 
 Use **+ Aux** to add a muted bus while the engine runs. Disconnect its bus sends in both directions before choosing **Remove** and **Confirm**. Main and the selected playback bus stay available. Removing a bus preserves the IDs of the others. [Live bus commands and checks](docs/engine.md#editing-buses-during-playback).
 
+**Linked** means the bus still has a send. **Monitor** marks the playback destination. Choose **Cancel** to keep a bus after starting removal. Use Space on a focused button. Windows UI Automation exposes the bus name, availability and confirmation action in both Mixer and Matrix. [Interaction tests and memory cost](docs/engine.md#slint-access-checks).
+
 Use **Bus gain** and **Mute** below the meter to control the selected output in either view. Muting a bus keeps its saved level and individual sends. [Output controls and CLI](docs/engine.md#bus-output-controls).
 
 To feed one bus into another, select the destination above the meter. Choose a source under **Bus send** and click **Connect**. The send follows source gain and mute. Use **Disconnect** to fade it out. The engine rejects loops. [Bus routing and CLI](docs/engine.md#live-stereo-bus-sends).

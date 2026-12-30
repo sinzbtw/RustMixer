@@ -20,6 +20,20 @@ In PowerShell run `$items = @(./tools/licenses.ps1)`, then `$items | Group-Objec
 
 Terms include MIT, Apache-2.0, Unicode-3.0, BSD, ISC, Zlib, BSL-1.0 and OR/AND expressions. Record the selected OR branch, satisfy all AND terms and check files with individual licenses. windows and windows-sys offer MIT/Apache-2.0. Manually match external resources, logos, presets, embedded fonts and proc-macro dependencies to package files. Manifest SPDX checks cover declarations. Before release inventory notices and sources in the actual distribution and audit plugins, installer, SDKs and RustSec separately. Artifacts stay local.
 
+### Slint accessibility feature
+
+The desktop client enables Slint's `accessibility` feature. Cargo added 18 packages to the cross-platform lockfile. Five new resolved Windows x64 packages enter the normal and build graph. The previous package versions remain pinned. The independent Windows engine builds without this feature. Verify with [the local inventory](../tools/licenses.ps1) and [repeat the audit](../SECURITY.md) if the feature set, lockfile or target changes.
+
+| Package | Version | Declared SPDX |
+|---|---|---|
+| accesskit | 0.25.2 | MIT OR Apache-2.0 |
+| accesskit_consumer | 0.39.3 | MIT OR Apache-2.0 |
+| accesskit_windows | 0.35.3 | MIT OR Apache-2.0 |
+| accesskit_winit | 0.34.3 | Apache-2.0 |
+| uuid | 1.30.0 | Apache-2.0 OR MIT |
+
+The five packages offer a free open-source license path. Retain applicable notices and review target-specific license files before distribution. The [size and resident-memory comparison](engine.md#accessibility-cost) covers this release build of the prototype.
+
 ## Individual components
 
 The [current VST3 SDK](https://github.com/steinbergmedia/vst3sdk/blob/master/LICENSE.txt) uses MIT. Plugin licenses and trademark terms remain independent. Check the precise [ASIO SDK](https://www.steinberg.net/developers/) distribution and GPL conditions before integration. No third-party executables, licensed cables or driver samples were added as dependencies. Assess SYSVAD and WDK terms before choosing code for our package. Decide final distribution licensing from the audited sources actually used.

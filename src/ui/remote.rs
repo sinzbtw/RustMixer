@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 //! Slint control surface for an already-running process. The UI never opens WASAPI here.
-use rustmixer_lab::control::{Request, Snapshot, send};
+use rustmixer_lab::control::{RemovalGuard, Request, Snapshot, send};
 use rustmixer_lab::strip::Edit;
 use slint::{ComponentHandle, Model, Timer, TimerMode, VecModel};
 use std::{
@@ -91,6 +91,9 @@ slint::slint! {
         callback select-bus(int);
         callback resize-buses(bool);
         in-out property <int> confirm-removal: -1;
+        in property <bool> monitored;
+        in property <bool> patched;
+        private property <bool> armed: root.confirm-removal == root.bus && root.bus > 0;
         in property <int> sender-id: -1;
         in property <bool> send-active;
         in property <bool> send-ready;
@@ -167,9 +170,12 @@ slint::slint! {
                     clicked => {root.confirm-removal = -1; root.resize-buses(true);}
                 }
                 if root.bus > 0: Button {
-                    text: root.confirm-removal == root.bus ? @tr("Confirm") : @tr("Remove");
-                    accessible-label: @tr("Remove selected bus");
-                    enabled: root.connected;
+                    text: root.monitored ? @tr("Monitor") : root.patched ? @tr("Linked") :
+                          root.armed ? @tr("Confirm") : @tr("Remove");
+                    accessible-label: root.monitored ? @tr("Aux {} is the playback bus", root.bus) :
+                        root.patched ? @tr("Disconnect bus sends to remove Aux {}", root.bus) :
+                        root.armed ? @tr("Confirm removal of Aux {}", root.bus) : @tr("Remove Aux {}", root.bus);
+                    enabled: root.connected && !root.monitored && !root.patched;
                     clicked => {
                         if root.confirm-removal == root.bus {
                             root.confirm-removal = -1;
@@ -179,9 +185,15 @@ slint::slint! {
                         }
                     }
                 }
+                if root.armed: Button {
+                    text: @tr("Cancel");
+                    accessible-label: @tr("Cancel removal of Aux {}", root.bus);
+                    enabled: root.connected;
+                    clicked => {root.confirm-removal = -1;}
+                }
                 Text { text: root.matrix ? @tr("Routing matrix") : @tr("Input strips"); color: #e4edf6; font-weight: 700; font-size: 17px; vertical-alignment: center; }
-                Switch {width: 94px; label: @tr("Mixer"); active: !root.matrix; enabled: true; switch-now => {root.matrix = false;} }
-                Switch {width: 94px; label: @tr("Matrix"); active: root.matrix; enabled: true; switch-now => {root.matrix = true;} }
+                Switch {width: 94px; label: @tr("Mixer"); active: !root.matrix; enabled: true; switch-now => {root.confirm-removal = -1; root.matrix = false;} }
+                Switch {width: 94px; label: @tr("Matrix"); active: root.matrix; enabled: true; switch-now => {root.confirm-removal = -1; root.matrix = true;} }
             }
             if root.buses > 1: HorizontalLayout {
                 height: 34px; spacing: 7px;
@@ -494,7 +506,9 @@ pub fn open(
     let layout = ui.as_weak();
     ui.on_resize_buses(move |add| {
         let view = layout.unwrap();
-        if !view.get_connected() || (!add && view.get_bus() == 0) {
+        if !view.get_connected()
+            || (!add && (view.get_bus() == 0 || view.get_monitored() || view.get_patched()))
+        {
             return;
         }
         if resize
@@ -577,6 +591,14 @@ pub fn open(
                 Ok(snapshot) => {
                     let bus = snapshot.bus;
                     let [prev, next, back, ahead, first_source] = snapshot.navigation;
+                    view.set_monitored(snapshot.removal_guard == Some(RemovalGuard::Monitor));
+                    view.set_patched(snapshot.removal_guard == Some(RemovalGuard::Send));
+                    if snapshot.removal_guard.is_some()
+                        || view.get_bus() != bus as i32
+                        || view.get_buses() != snapshot.buses as i32
+                    {
+                        view.set_confirm_removal(-1);
+                    }
                     view.set_previous_bus(prev);
                     view.set_next_bus(next);
                     if resized {
@@ -706,6 +728,7 @@ pub fn open(
                     }
                 }
                 Err(err) if resized => {
+                    view.set_state(format!("Connected  ·  PID {pid}").into());
                     view.set_connected(true);
                     let message = match err.kind() {
                         std::io::ErrorKind::WouldBlock => "Routing is changing. Retry shortly.",
@@ -739,6 +762,7 @@ pub fn open(
                 }
                 Err(_) => {
                     connected.set(false);
+                    view.set_confirm_removal(-1);
                     view.set_connected(false);
                     view.set_db(-60);
                     view.set_state(format!("Bus {bus} unavailable").into());

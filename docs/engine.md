@@ -265,6 +265,37 @@ The difference was +0.01226 percentage points CPU, +0.18230 MiB WS, +0.06358 MiB
 
 The Aux 2 trace included 994 reports at applied revision 4. The engine processed 3,869,760 frames over 80.669 s with zero reported gaps, dropped frames or overruns. At a 10 ms period p99 was 52 µs and maximum 174 µs. Trace writes and named pipe traffic contribute to process I/O. ETW disk activity, GPU load, service and driver overhead, active audio, the full warmup and three 300 s repeats remain open.
 
+### Slint access checks
+
+Build on the desktop host with `cargo build --locked --release --all-features --bin slint-lab --bin rustmixer-engine`. In PowerShell 7, let `$ids` contain two distinct, explicitly selected virtual render IDs. The [local interaction test](../tools/mixer-access.ps1) opens both loopbacks in analysis mode at 48 kHz. It targets the new window by handle and PID. Leave the window visible and its controls idle until the test exits.
+
+```powershell
+./tools/mixer-access.ps1 -Loopback $ids -Run layout-access-01
+```
+
+On one Windows 11 x64 desktop the original process exposed zero descendant buttons to Windows UI Automation. With the Slint accessibility feature enabled a connected three-bus window exposed 18. The test uses the provider's button names, enabled flags and bounding rectangles. It delivers pointer events to the button centers in client coordinates, sets focus before sending Space, invokes Cancel and uses the toggle pattern to return to Mixer. The desktop cursor stays in place.
+
+- In Mixer the pointer added Aux 3. The test verified two muted sends, armed removal with Space and invoked Cancel. A concurrent Main → Aux 3 CLI send disabled the armed action. After disconnect, the UI required a fresh confirmation. Selection moved through Aux 2 back to Aux 3. The pointer armed removal and Space confirmed it.
+- In Matrix, Space added Aux 4. The test went back to Aux 2, skipped retired ID 3 and selected Aux 4. It exercised pointer cancellation and confirmed by pointer after arming with Space. It checked both view headings and six accepted and applied revisions.
+- The final run produced 335,520 frames over 7.024 s with seven Main snapshots at revision 6. Service cost p99 / max was 35 / 81 µs at 10 ms. Xruns, discontinuities, gaps, timeouts, missed frames, drops and over-period events were zero.
+- The [two-window regression](../tools/mixer-session.ps1) using the same pair with `-AnalysisRate 44100 -SyncClocks` applied revision 24 in 6.111 s with 18 Main and 18 Aux 2 updates and zero xruns or discontinuities. A separate 48 kHz run accepted and applied revision 24 with 290,400 frames in 6.091 s, 51 µs p99 and 158 µs maximum service time. The over-period count was zero.
+
+Controller tests also check removal of a monitored row after a middle ID disappears, both ends of a link and attempts during a pending graph or disconnect ramp. Live playback protection needs an authorized isolated route. Manual keyboard traversal, physical input, touch, Narrator and multiple DPI configurations remain open. The input here is directed window-event injection and UI Automation under silent load.
+
+#### Accessibility cost
+
+Run the [process sampler](../tools/measure.ps1) on both engine and client PIDs with `-ProcessIds $idsToMeasure -Seconds 17 -Case $case`. Build only the baseline Slint client from `999757a` with `--features slint-ui --release --locked`. Use the same engine, two silent 48 kHz stereo virtual loopbacks with gain 500 on each input, three internal buses and a visible release client on Main with `--trace-ipc`. The two auxiliaries stay muted. Sample after the window has been open for about five seconds. Use [resource_report.py](../tools/resource_report.py) to weight CPU by elapsed time. WS, private WS and private bytes below are the maximum concurrent sums of those two processes in MiB.
+
+| Run | Samples / seconds | CPU mean / max (%) | WS | Private WS | Private bytes | Service p99 / max µs |
+|---|---:|---:|---:|---:|---:|---:|
+| [Previous client](results/stage4-access-base.csv) | 9 / 18.05 | 0.18768 / 0.48796 | 36.4453 | 6.7891 | 8.1250 | 31 / 130 |
+| [Updated client](results/stage4-access-built.csv) | 13 / 17.43 | 0.15692 / 0.38774 | 37.2148 | 7.0313 | 8.4492 | 33 / 133 |
+| [Updated after UIA query](results/stage4-access-provider.csv) | 13 / 17.44 | 0.14184 / 0.57949 | 38.7969 | 7.4727 | 8.9648 | 41 / 105 |
+
+The provider run requested the button tree after the window opened. The UI executable grew from 14,660,608 to 15,418,368 bytes. Summed WS rose by 806,912 bytes with the updated client and a further 1,658,880 bytes after the query. In the last run the UI alone peaked at 26.18 MiB WS. Total WS reached 40,681,472 bytes against a 16,000,000-byte limit. Investigate resident code, font caches and accessible node lifetime separately on the same graph. Preserve accessible controls while reducing memory.
+
+Each mode ran once in table order. The first baseline counter took 7.28 s. The short traces cannot resolve changes in CPU or establish [acceptance](performance.md). GPU, system attribution, reader overhead, physical audio, visible frame times, end-to-end input latency, repeated long samples and scaling remain open. All three engines reported zero xruns, discontinuities and over-period events.
+
 ### Slint client and continuity
 
 Launch the engine in analysis mode and run `./target/release/slint-lab.exe --engine $engineId` in a second terminal in the same logon session. Port order matches launch order. Gain is linear in thousandths. Mute and Solo preserve the fader value. The window shows the selected bus peak, accepted and applied revisions and counters. Losing the process disables editing. Reconnect queries the PID again. Input levels are not persisted. Without --engine the client diagnoses endpoints with local thresholds.

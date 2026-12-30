@@ -24,6 +24,7 @@ foreach($endpoint in $Loopback){$arguments+=@('--loopback',('"'+$endpoint+'"'),'
 $server=Start-Process $engine -ArgumentList $arguments -NoNewWindow -PassThru -RedirectStandardOutput "$folder/engine.txt"
 function Read-Mixer([int]$Bus=0) {
     $raw=& $engine --bus $Bus mixer $server.Id
+    $raw=$raw -replace ' hold=(monitor|send) ', ' '
     $master=1000
     if($raw -match ' master=(\d+) '){
         $master=[int]$Matches[1]

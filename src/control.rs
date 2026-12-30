@@ -460,6 +460,13 @@ impl Control {
                     .unwrap();
                 }
             }
+            if bus != 0 {
+                if self.monitor.load(SeqCst) == bus {
+                    reply.push_str(" hold=monitor");
+                } else if self.patch.references(board.slot(bus).unwrap()) {
+                    reply.push_str(" hold=send");
+                }
+            }
             let master = board.master(bus).unwrap().load(SeqCst);
             if master != 1000 {
                 write!(reply, " master={master}").unwrap();
@@ -481,6 +488,14 @@ const MAGIC: [u8; 4] = *b"RM01";
 const REQUEST: usize = 16;
 const LIMIT: usize = 4096;
 
+/// Reason the selected auxiliary cannot be removed. The server also validates
+/// the live graph again on confirmation, including any fade still in progress.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub enum RemovalGuard {
+    Monitor,
+    Send,
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Snapshot {
     pub frames: u64,
@@ -494,6 +509,7 @@ pub struct Snapshot {
     pub buses: u32,
     /// Previous/next destination, previous/next source and first eligible source.
     pub navigation: [i32; 5],
+    pub removal_guard: Option<RemovalGuard>,
     pub master: Strip,
     pub feed: Option<(u32, bool)>,
     pub strips: Vec<Strip>,
@@ -529,6 +545,12 @@ impl Snapshot {
                 (base, Strip::from_master(word).ok_or_else(fail)?)
             }
             None => (wire, Strip::new(1000).unwrap()),
+            _ => return Err(fail()),
+        };
+        let (wire, removal_guard) = match wire.split_once(" hold=") {
+            Some((base, "monitor")) => (base, Some(RemovalGuard::Monitor)),
+            Some((base, "send")) => (base, Some(RemovalGuard::Send)),
+            None => (wire, None),
             _ => return Err(fail()),
         };
         let (wire, sparse) = match wire.split_once(" nav=") {
@@ -569,6 +591,9 @@ impl Snapshot {
                 || (src == bus && on)
                 || details.is_none()
         }) {
+            return Err(fail());
+        }
+        if removal_guard.is_some() && bus == 0 {
             return Err(fail());
         }
         if let Some([prev, next, back, ahead, first]) = sparse {
@@ -660,6 +685,7 @@ impl Snapshot {
             bus,
             buses,
             navigation,
+            removal_guard,
             feed,
             master,
             strips,
@@ -1083,6 +1109,15 @@ mod tests {
         }
         let c = Control::with_buses(&[1000], 4).unwrap();
         assert!(c.bind_monitor(3));
+        let monitored = c.bus_snapshot(3, true);
+        assert_eq!(
+            Snapshot::parse(&monitored).unwrap().removal_guard,
+            Some(RemovalGuard::Monitor)
+        );
+        for invalid in ["hold=other", "hold=send hold=monitor", "hold="] {
+            assert!(Snapshot::parse(&monitored.replace("hold=monitor", invalid)).is_err());
+        }
+        assert!(Snapshot::parse(&monitored.replace("bus=3 buses=4", "bus=0 buses=4")).is_err());
         let open = || {
             c.prepare(|count| {
                 Mixer::with_buses(&[32], count).map_err(|_| ErrorKind::InvalidData.into())
@@ -1117,6 +1152,12 @@ mod tests {
         let removed = Snapshot::parse(&c.resize(Some(1))).unwrap();
         assert_eq!((removed.bus, removed.buses, removed.revision), (0, 3, 3));
         assert_eq!(removed.navigation, [-1, 2, -1, 3, 2]);
+        assert_eq!(
+            Snapshot::parse(&c.bus_snapshot(3, true))
+                .unwrap()
+                .removal_guard,
+            Some(RemovalGuard::Monitor)
+        );
         for invalid in ["-1:2:-1:3:0", "-1:2:-1:2:2", "-1:2:3:4", "-2:2:-1:3:2"] {
             let wire = c.bus_snapshot(0, true).replace("-1:2:-1:3:2", invalid);
             assert!(Snapshot::parse(&wire).is_err());
@@ -1157,6 +1198,25 @@ mod tests {
     }
 
     #[test]
+    fn linked_bus_is_guarded_on_both_ends_and_late_removal_is_rejected() {
+        let c = Control::with_buses(&[1000], 4).unwrap();
+        assert!(c.bind_monitor(0));
+        let guard = |id| {
+            Snapshot::parse(&c.bus_snapshot(id, true))
+                .unwrap()
+                .removal_guard
+        };
+        assert_eq!(guard(1), None);
+        Snapshot::parse(&c.feed(2, 1, Some(true))).unwrap();
+        assert_eq!(guard(1), Some(RemovalGuard::Send));
+        assert_eq!(guard(2), Some(RemovalGuard::Send));
+        assert_eq!(guard(3), None);
+        let before = c.snapshot(true);
+        assert!(Snapshot::parse(&c.resize(Some(2))).is_err());
+        assert_eq!(before, c.snapshot(true));
+    }
+
+    #[test]
     fn removing_a_patched_bus_requires_a_completed_disconnect() {
         let c = Control::with_buses(&[1000], 2).unwrap();
         assert!(c.bind_monitor(0));
@@ -1167,6 +1227,12 @@ mod tests {
         for on in [true, false] {
             Snapshot::parse(&c.feed(0, 1, Some(on))).unwrap();
             revision = live.update(&c, &mut m, revision, 2).unwrap();
+            assert_eq!(
+                Snapshot::parse(&c.bus_snapshot(1, true))
+                    .unwrap()
+                    .removal_guard,
+                on.then_some(RemovalGuard::Send)
+            );
             assert_eq!(c.resize(Some(1)), "routing transition");
             m.enqueue(0, None, 2, 2).unwrap();
             m.render(&mut [0.; 4]).unwrap();
